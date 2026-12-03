@@ -311,7 +311,7 @@ td.r,th.r{text-align:right} td.c,th.c{text-align:center}
 .catHead .catCount{font-weight:600;color:var(--muted);text-transform:none;letter-spacing:0;margin-left:auto}
 .catChevron{display:inline-block;width:12px}
 /* cart */
-.cart{position:sticky;top:78px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column;max-height:calc(100vh - 96px)}
+.cart{position:sticky;top:78px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;max-height:calc(100vh - 96px)}
 /* multiple concurrent in-progress sales — a cashier can start a new
    customer's order without losing one that's mid-payment */
 .saleTabs{display:flex;gap:6px;padding:10px 12px 0;overflow-x:auto;-webkit-overflow-scrolling:touch;flex:0 0 auto;min-width:0}
@@ -325,7 +325,7 @@ td.r,th.r{text-align:right} td.c,th.c{text-align:center}
 .saleTab.saleTabAdd .ic{width:14px;height:14px}
 .cart .chd{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
 .cart .chd h2{font-size:17px}
-.cart .citems{overflow-y:auto;flex:1;min-height:60px}
+.cart .citems{flex:0 0 auto;min-height:0}
 .citem{display:flex;align-items:center;gap:8px;padding:11px 16px;border-bottom:1px solid var(--line)}
 .citem .ci-n{flex:1;font-weight:600;font-size:13.5px;line-height:1.2}
 .citem .ci-n small{display:block;color:var(--muted);font-weight:500;font-size:11.5px}
@@ -2543,12 +2543,17 @@ function toggleUnitCustom(id){
   onUnitChanged(id);
 }
 function onUnitChanged(id){
+  const isCrate=unitValue(id).toLowerCase()==='crate';
   if(id==='iUnit'){
     if(typeof iOpenModeOptions==='function') iOpenModeOptions();
     if(typeof iThrModeOptions==='function') iThrModeOptions();
+    const box=$('#iCrateBox'); if(box) box.classList.toggle('hidden',!isCrate);
+    if(!isCrate && $('#iCrate')) $('#iCrate').value='';
   }
   if(id==='eUnit'){
     if(typeof eThrModeOptions==='function') eThrModeOptions();
+    const box=$('#eCrateBox'); if(box) box.classList.toggle('hidden',!isCrate);
+    if(!isCrate && $('#eCrate')) $('#eCrate').value='';
   }
 }
 function unitValue(id){
@@ -2684,9 +2689,10 @@ function vAddItem(v){
             </div>
           </div>
         </div>
-        <div class="field">
+        <div class="field hidden" id="iCrateBox">
           <label>Returnable Crate Type (optional)</label>
           ${crateSelectHtml('iCrate','')}
+          <p class="hint" style="margin-top:4px">Link this drink to a crate type to track empty shells &amp; bottles returned by customers.</p>
         </div>
       </div>
 
@@ -2882,7 +2888,7 @@ async function addItem(){
       name, category: $('#iCat').value.trim()||'General',
       pack_price: packSell, cost_price: packCost, modes,
       low_stock_threshold: iThrBaseUnits(), unit_name: unitValue('iUnit'),
-      crate_type_id: $('#iCrate')?.value || null
+      crate_type_id: unitValue('iUnit').toLowerCase()==='crate' ? ($('#iCrate')?.value || null) : null
     };
     S.items.unshift(newItem);
     S.stock[newItem.id] = iOpenBaseUnits() || 10;
@@ -2904,7 +2910,7 @@ async function addItem(){
   const rec={business_id:S.biz.id,name,category:$('#iCat').value.trim()||'General',
     pack_price:packSell, cost_price:packCost, modes, low_stock_threshold:threshold,
     barcode:$('#iBarcode').value.trim()||null, unit_name:unitValue('iUnit'),
-    crate_type_id:$('#iCrate')?.value||null};
+    crate_type_id:unitValue('iUnit').toLowerCase()==='crate'?($('#iCrate')?.value||null):null};
 
   if(btn){ btn.disabled=true; btn.textContent=S.role==='manager'?'Sending…':'Adding…'; }
   try{
@@ -2972,7 +2978,7 @@ function editItem(id){
       <div class="field"><label>Alert in</label><select id="eThrMode" onchange="eThrInfo()"></select></div>
     </div>
     <p class="hint" id="eThrInfo" style="margin:-4px 0 12px"></p>
-    <div class="field"><label>Returnable Crate Type (optional)</label>${crateSelectHtml('eCrate',i.crate_type_id||'')}</div>
+    <div class="field${(i.unit_name||'Pack').toLowerCase()==='crate'?'':' hidden'}" id="eCrateBox"><label>Returnable Crate Type (optional)</label>${crateSelectHtml('eCrate',i.crate_type_id||'')}</div>
     ${suggestedUnit?`<p class="hint" style="margin:-2px 0 10px;color:var(--amber)">This item used to sell by single unit (${money(i.sell_price)} · ${i.units_per_pack}/pack), added back below as a <b>Unit</b> mode. Review and hit Save to restore it, or remove it if you don't want it.</p>`:''}
     <div class="field">
       <label>Other ways to sell this</label>
@@ -3051,7 +3057,7 @@ async function saveItem(id){
     pack_price:+$('#ePack').value||0, cost_price,
     low_stock_threshold:eThrBaseUnits(), modes,
     barcode:$('#eBarcode').value.trim()||null, unit_name:unitValue('eUnit'),
-    crate_type_id:$('#eCrate')?.value||null};
+    crate_type_id:unitValue('eUnit').toLowerCase()==='crate'?($('#eCrate')?.value||null):null};
 
   if(needsApproval('items')){
     const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
@@ -3149,7 +3155,7 @@ function vCrates(v){
         <div class="field"><label>Crate Type Name</label><input id="ctName" placeholder="e.g. NBC 24-Bottle"></div>
         <div class="field"><label>Bottles per Crate</label><input id="ctBpc" type="number" min="1" step="1" value="24"></div>
       </div>
-      <button class="btn primary" onclick="createCrateType()">${icon('plus')} Create Crate Type</button>
+      <button class="btn primary" id="createCrateBtn" onclick="createCrateType()">${icon('plus')} Create Crate Type</button>
     </div>
   </div>
 
@@ -3160,53 +3166,81 @@ function vCrates(v){
         <div class="field"><label>Crate Type</label><select id="caType" onchange="updateCrateAdjHint()">${S.crateTypes.map(ct=>`<option value="${ct.id}">${esc(ct.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Adjustment Type</label>
           <select id="caKind" onchange="updateCrateAdjHint()">
-            <option value="opening">Opening Empty Stock (add)</option>
-            <option value="breakage">Breakage / Lost (deduct)</option>
+            <option value="opening">Opening Empty Stock (add to current)</option>
+            <option value="breakage">Breakage / Lost (subtract from current)</option>
             <option value="reconcile">Manual Count Correction (set exact count)</option>
           </select>
         </div>
       </div>
-      <p class="hint" id="caCurrentHint" style="margin:-4px 0 12px"></p>
+      <p class="hint" id="caCurrentHint" style="margin:-4px 0 10px"></p>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;margin-bottom:12px;cursor:pointer">
+        <input id="caAutoBottles" type="checkbox" checked style="width:auto" onchange="syncCrateAdjBottles()">
+        <span id="caAutoLbl">Complete empty crates (auto-fill bottles from shells)</span>
+      </label>
       <div class="frow">
-        <div class="field"><label id="caShellsLbl">Shells (Crates)</label><input id="caShells" type="number" min="0" step="1" value="0"></div>
-        <div class="field"><label id="caBottlesLbl">Bottles</label><input id="caBottles" type="number" min="0" step="1" value="0"></div>
+        <div class="field"><label id="caShellsLbl">Shells (Crates)</label><input id="caShells" type="number" min="0" step="1" value="0" oninput="syncCrateAdjBottles()"></div>
+        <div class="field"><label id="caBottlesLbl">Bottles</label><input id="caBottles" type="number" min="0" step="1" value="0" oninput="onManualCrateBottles()"></div>
       </div>
       <div class="field"><label>Note (optional)</label><input id="caNote" placeholder="e.g. Opening empties or broken bottles"></div>
-      <button class="btn primary" onclick="adjustCrateEmpties()">Save Adjustment</button>
+      <button class="btn primary" id="saveCrateAdjBtn" onclick="adjustCrateEmpties()">Save Adjustment</button>
     </div>
   </div>`:''}
   `:''}`;
   if(canManage && S.crateTypes.length) updateCrateAdjHint();
 }
+function syncCrateAdjBottles(){
+  const chk=$('#caAutoBottles'); if(!chk||!chk.checked) return;
+  const ct=crateTypeOf($('#caType')?.value); if(!ct) return;
+  const sh=Math.max(0,Math.floor(+($('#caShells')?.value)||0));
+  const bt=$('#caBottles'); if(bt) bt.value=sh*ct.bottles_per_crate;
+}
+function onManualCrateBottles(){
+  const chk=$('#caAutoBottles'); if(chk) chk.checked=false;
+}
 function updateCrateAdjHint(){
   const typeId=$('#caType')?.value, kind=$('#caKind')?.value;
   const hint=$('#caCurrentHint'); if(!hint||!typeId) return;
+  const ct=crateTypeOf(typeId);
   const cur=emptyCratesFor(typeId);
-  hint.textContent=`Current empty in shop: ${fmtCrateCount(cur.shells,cur.bottles)}.`;
+  const autoLbl=$('#caAutoLbl');
+  if(autoLbl&&ct) autoLbl.textContent=`Complete empty crates (auto-fill bottles = shells × ${ct.bottles_per_crate})`;
   const sl=$('#caShellsLbl'), bl=$('#caBottlesLbl');
+  let explain='';
   if(kind==='reconcile'){
     if(sl) sl.textContent='Actual Counted Shells';
     if(bl) bl.textContent='Actual Counted Bottles';
+    explain='Sets empty stock to the exact number you physically counted.';
   }else if(kind==='breakage'){
     if(sl) sl.textContent='Broken / Lost Shells';
     if(bl) bl.textContent='Broken / Lost Bottles';
+    explain='Subtracts broken or lost shells/bottles from current empty stock.';
   }else{
     if(sl) sl.textContent='Opening Shells to Add';
     if(bl) bl.textContent='Opening Bottles to Add';
+    explain='Adds to your current empty stock in shop.';
   }
+  hint.innerHTML=`Current empty in shop: <b>${fmtCrateCount(cur.shells,cur.bottles)}</b>. ${explain}`;
+  syncCrateAdjBottles();
 }
 async function createCrateType(){
+  const btn=$('#createCrateBtn'); if(btn?.disabled) return;
   const name=($('#ctName')?.value||'').trim();
   const bpc=Math.floor(+($('#ctBpc')?.value)||0);
   if(!name) return toast('Enter a crate type name',true);
   if(bpc<1) return toast('Bottles per crate must be at least 1',true);
-  const {error}=await sb.from('crate_types').insert({business_id:S.biz.id,name,bottles_per_crate:bpc});
-  if(error) return err(error);
-  await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'crate_adjusted',detail:`Created crate type "${name}" (${bpc} bottles/crate)`});
-  toast('Crate type created');
-  await loadData(); render();
+  if(btn){ btn.disabled=true; btn.textContent='Creating…'; }
+  try{
+    const {error}=await sb.from('crate_types').insert({business_id:S.biz.id,name,bottles_per_crate:bpc});
+    if(error) return err(error);
+    await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'crate_adjusted',detail:`Created crate type "${name}" (${bpc} bottles/crate)`});
+    toast('Crate type created');
+    await loadData(); render();
+  }finally{
+    if(btn && document.body.contains(btn)){ btn.disabled=false; btn.innerHTML=`${icon('plus')} Create Crate Type`; }
+  }
 }
 async function adjustCrateEmpties(){
+  const btn=$('#saveCrateAdjBtn'); if(btn?.disabled) return;
   const typeId=$('#caType')?.value, kind=$('#caKind')?.value;
   const sh=Math.max(0,Math.floor(+($('#caShells')?.value)||0));
   const bt=Math.max(0,Math.floor(+($('#caBottles')?.value)||0));
@@ -3224,17 +3258,22 @@ async function adjustCrateEmpties(){
     dShells=sh-cur.shells; dBottles=bt-cur.bottles;
     if(dShells===0&&dBottles===0) return toast('Count matches current empty stock',true);
   }
-  const {error}=await sb.from('crate_movements').insert({
-    business_id:S.biz.id, crate_type_id:typeId, movement_type:kind,
-    shop_shells_delta:dShells, shop_bottles_delta:dBottles,
-    note, created_by:S.user.id
-  });
-  if(error) return err(error);
-  const kindLabel={opening:'Opening empties',breakage:'Breakage/loss',reconcile:'Empty count reconciled'}[kind]||kind;
-  const detail=`${ct.name} (${kindLabel}): ${dShells>=0?'+':''}${dShells} shells, ${dBottles>=0?'+':''}${dBottles} btls${note?' — '+note:''}`;
-  await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'crate_adjusted',detail});
-  toast('Empties updated');
-  await loadData(); render();
+  if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
+  try{
+    const {error}=await sb.from('crate_movements').insert({
+      business_id:S.biz.id, crate_type_id:typeId, movement_type:kind,
+      shop_shells_delta:dShells, shop_bottles_delta:dBottles,
+      note, created_by:S.user.id
+    });
+    if(error) return err(error);
+    const kindLabel={opening:'Opening empties',breakage:'Breakage/loss',reconcile:'Empty count reconciled'}[kind]||kind;
+    const detail=`${ct.name} (${kindLabel}): ${dShells>=0?'+':''}${dShells} shells, ${dBottles>=0?'+':''}${dBottles} btls${note?' — '+note:''}`;
+    await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'crate_adjusted',detail});
+    toast('Empties updated');
+    await loadData(); render();
+  }finally{
+    if(btn && document.body.contains(btn)){ btn.disabled=false; btn.textContent='Save Adjustment'; }
+  }
 }
 
 /* ============================================================

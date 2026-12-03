@@ -754,7 +754,7 @@ function scrollToCart(){
   const el = document.getElementById("cartBox");
   if(el) el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
-const S = { user:null, businesses:[], biz:null, role:null, items:[], stock:{}, customers:[], balances:{}, cart:[], payMode:'cash', tab:'dashboard' };
+const S = { user:null, businesses:[], biz:null, role:null, items:[], stock:{}, customers:[], balances:{}, crateTypes:[], emptyCrates:{}, customerCrates:[], cart:[], payMode:'cash', tab:'dashboard' };
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -1132,6 +1132,7 @@ function subscribeRealtime(){
     .on('postgres_changes',{event:'*',schema:'public',table:'purchases',filter:'business_id=eq.'+bid}, scheduleRealtimeRefresh)
     .on('postgres_changes',{event:'*',schema:'public',table:'sales',filter:'business_id=eq.'+bid}, scheduleRealtimeRefresh)
     .on('postgres_changes',{event:'*',schema:'public',table:'adjustments',filter:'business_id=eq.'+bid}, scheduleRealtimeRefresh)
+    .on('postgres_changes',{event:'*',schema:'public',table:'crate_movements',filter:'business_id=eq.'+bid}, scheduleRealtimeRefresh)
     .subscribe();
 }
 function scheduleRealtimeRefresh(){
@@ -1143,14 +1144,20 @@ function scheduleRealtimeRefresh(){
 async function doRealtimeRefresh(){
   if(!S.biz) return;
   const bid=S.biz.id;
-  const [it,stk]=await Promise.all([
+  const [it,stk,ct,ces,ccb]=await Promise.all([
     sb.from('items').select('*').eq('business_id',bid).order('name'),
-    sb.from('item_stock').select('item_id,on_hand').eq('business_id',bid)
+    sb.from('item_stock').select('item_id,on_hand').eq('business_id',bid),
+    sb.from('crate_types').select('*').eq('business_id',bid).order('name'),
+    sb.from('crate_empty_stock').select('crate_type_id,empty_shells,empty_bottles').eq('business_id',bid),
+    sb.from('customer_crate_balances').select('customer_id,crate_type_id,owed_shells,owed_bottles').eq('business_id',bid)
   ]);
   if(it.error) return; // stay silent — this is a background sync, not a user action
   S.items=it.data||[];
   if(!stk.error){ S.stock={}; (stk.data||[]).forEach(r=>S.stock[r.item_id]=Number(r.on_hand||0)); }
   else{ await computeStockFallback(); }
+  if(!ct.error) S.crateTypes=ct.data||[];
+  if(!ces.error){ S.emptyCrates={}; (ces.data||[]).forEach(r=>S.emptyCrates[r.crate_type_id]={shells:Number(r.empty_shells||0),bottles:Number(r.empty_bottles||0)}); }
+  if(!ccb.error) S.customerCrates=ccb.data||[];
   // Dashboard/StockList are pure read-only display — safe to fully re-render.
   // Sell page has a live cart + customer search mid-typing — only patch the
   // product grid (same function the cart already calls after every action)
@@ -1160,6 +1167,7 @@ async function doRealtimeRefresh(){
   // so whatever they submit next already uses fresh data.
   if(S.tab==='dashboard'||S.tab==='stocklist') render();
   else if(S.tab==='sell'){ const grid=$('#prodGrid'); if(grid) grid.innerHTML=productCards(); }
+  else if(S.tab==='crates'){ const wrap=$('#crateOverviewWrap'); if(wrap && typeof crateOverviewTable==='function') wrap.innerHTML=crateOverviewTable(); }
 }
 /* ---------- offline-first sell: device identity ----------
    Every device gets a stable id, persisted locally, independent of who's
@@ -1341,7 +1349,7 @@ window.addEventListener('online', flushOfflineQueue);
 
 async function loadData(){
   if(!S.biz) return;
-  const [it,stk,cu,cb,aps,rs,exp,pp]=await Promise.all([
+  const [it,stk,cu,cb,aps,rs,exp,pp,ct,ces,ccb]=await Promise.all([
     sb.from('items').select('*').eq('business_id',S.biz.id).order('name'),
     sb.from('item_stock').select('item_id,on_hand').eq('business_id',S.biz.id),
     sb.from('customers').select('*').eq('business_id',S.biz.id).order('name'),
@@ -1357,13 +1365,19 @@ async function loadData(){
     // read live so the Settings upgrade teaser never goes stale again when
     // prices change — pricing_plans is the single source of truth, same
     // table index.html/pay.html/super-admin.html already read from
-    sb.from('pricing_plans').select('id,price')
+    sb.from('pricing_plans').select('id,price'),
+    sb.from('crate_types').select('*').eq('business_id',S.biz.id).order('name'),
+    sb.from('crate_empty_stock').select('crate_type_id,empty_shells,empty_bottles').eq('business_id',S.biz.id),
+    sb.from('customer_crate_balances').select('customer_id,crate_type_id,owed_shells,owed_bottles').eq('business_id',S.biz.id)
   ]);
   if(exp.error) console.error('items_expiring_soon failed:',exp.error);
   S.expiringSoon = exp.error ? [] : (exp.data||[]);
   if(it.error) return err(it.error);
   S.items=it.data||[];
   S.customers=cu.data||[]; S.balances={}; (cb.data||[]).forEach(r=>S.balances[r.customer_id]=Number(r.balance||0));
+  S.crateTypes=ct.error?[]:(ct.data||[]);
+  S.emptyCrates={}; if(!ces.error)(ces.data||[]).forEach(r=>S.emptyCrates[r.crate_type_id]={shells:Number(r.empty_shells||0),bottles:Number(r.empty_bottles||0)});
+  S.customerCrates=ccb.error?[]:(ccb.data||[]);
   // no row yet = every action requires approval (matches the DB default in needs_approval())
   S.approvalSettings=aps.data||{items:true,restock:true,reconcile:true,till:true};
   S.referralSettings=rs.data||{enabled:false,bonus_amount:0};
@@ -1396,6 +1410,20 @@ async function computeStockFallback(){
 }
 const onHand = id => S.stock[id]??0;
 const balanceOf = id => S.balances[id]??0;
+const crateTypeOf = id => S.crateTypes.find(c=>c.id===id)||null;
+const fullCratesFor = typeId => S.items.filter(i=>i.crate_type_id===typeId).reduce((a,i)=>a+Math.max(0,onHand(i.id)),0);
+const emptyCratesFor = typeId => S.emptyCrates[typeId]||{shells:0,bottles:0};
+const lentCratesFor = typeId => S.customerCrates.filter(r=>r.crate_type_id===typeId).reduce((a,r)=>({
+  shells:a.shells+Math.max(0,Number(r.owed_shells||0)),
+  bottles:a.bottles+Math.max(0,Number(r.owed_bottles||0))
+}),{shells:0,bottles:0});
+const customerOwedCrates = custId => S.customerCrates.filter(r=>r.customer_id===custId&&(Number(r.owed_shells)>0||Number(r.owed_bottles)>0));
+function fmtCrateCount(shells,bottles){
+  const sh=Number(shells||0), bt=Number(bottles||0), parts=[];
+  if(sh!==0) parts.push(`${sh} crate${Math.abs(sh)===1?'':'s'}`);
+  if(bt!==0) parts.push(`${bt} btl${Math.abs(bt)===1?'':'s'}`);
+  return parts.length?parts.join(', '):'0';
+}
 // only sums what customers actually owe (positive balances) — a customer
 // who overpaid/prepaid has a negative balance, which should never cancel
 // out what other customers genuinely owe in this headline total
@@ -1549,6 +1577,7 @@ function buildNav(){
         ['items', 'All Items', 'box'],
         ['additem', 'Add New Item', 'plus'],
         ['reconcile', 'Reconcile Stock', 'check'],
+        ['crates', 'Crates & Empties', 'box'],
         ['stocklist', 'Items Catalog', 'box']
       ]
     },
@@ -1597,12 +1626,12 @@ function buildNav(){
 
   let allowedKeys = [];
   if(S.role==='admin'){
-    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','eod','items','additem','reconcile','customers','suppliers','reports','members','approvals','audit','settings','profile','txaudit','support'];
+    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','eod','items','additem','reconcile','crates','customers','suppliers','reports','members','approvals','audit','settings','profile','txaudit','support'];
     if(!S.biz.parent_business_id) allowedKeys.push('branches');
   } else if(S.role==='manager'){
-    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','eod','items','additem','reconcile','customers','suppliers','profile','txaudit','support'];
+    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','eod','items','additem','reconcile','crates','customers','suppliers','profile','txaudit','support'];
   } else {
-    allowedKeys = ['sell','agency','customers','mysales','stocklist','profile','txaudit','support'];
+    allowedKeys = ['sell','agency','crates','customers','mysales','stocklist','profile','txaudit','support'];
   }
   if(TERMINAL_ENABLED) allowedKeys.push('terminal');
 
@@ -1896,7 +1925,7 @@ async function render(){
     // too in case S.tab is left over from a role switch
     if(S.role==='manager' && S.tab==='reports') S.tab='dashboard';
     if(S.tab==='branches' && (S.role!=='admin' || S.biz.parent_business_id)) S.tab='dashboard';
-    const map={dashboard:vDashboard,additem:vAddItem,items:vItems,restock:vRestock,customers:vCustomers,suppliers:vSuppliers,reconcile:vReconcile,till:vTill,agency:vAgency,reports:vReports,expenses:vExpenses,members:vMembers,settings:vSettings,audit:vAudit,sell:vSell,mysales:vMySales,stocklist:vStockList,terminal:vTerminal,approvals:vApprovals,branches:vBranches,eod:vEndOfDay,txaudit:vTxAudit,support:vSupport,profile:vProfile};
+    const map={dashboard:vDashboard,additem:vAddItem,items:vItems,restock:vRestock,customers:vCustomers,suppliers:vSuppliers,reconcile:vReconcile,crates:vCrates,till:vTill,agency:vAgency,reports:vReports,expenses:vExpenses,members:vMembers,settings:vSettings,audit:vAudit,sell:vSell,mysales:vMySales,stocklist:vStockList,terminal:vTerminal,approvals:vApprovals,branches:vBranches,eod:vEndOfDay,txaudit:vTxAudit,support:vSupport,profile:vProfile};
     const fn = map[S.tab]||vDashboard;
     await fn(v);
     // every view function fully replaces v.innerHTML, which would wipe a
@@ -2606,6 +2635,9 @@ function planActive(){
   if(S && S._isSandbox) return true;
   return paidActive() || trialActive();
 }
+function crateSelectHtml(id,selectedId){
+  return `<select id="${id}"><option value="">None — not a returnable crate item</option>${S.crateTypes.map(ct=>`<option value="${ct.id}" ${ct.id===selectedId?'selected':''}>${esc(ct.name)} (${ct.bottles_per_crate} btls/crate)</option>`).join('')}</select>`;
+}
 function vAddItem(v){
   draftModes=[];
   const isManager=S.role==='manager';
@@ -2651,6 +2683,10 @@ function vAddItem(v){
               <button class="btn ghost sm" type="button" onclick="scanInto('iBarcode')">${icon('barcode')} Scan</button>
             </div>
           </div>
+        </div>
+        <div class="field">
+          <label>Returnable Crate Type (optional)</label>
+          ${crateSelectHtml('iCrate','')}
         </div>
       </div>
 
@@ -2845,7 +2881,8 @@ async function addItem(){
       id: 'sb_item_' + Date.now(),
       name, category: $('#iCat').value.trim()||'General',
       pack_price: packSell, cost_price: packCost, modes,
-      low_stock_threshold: iThrBaseUnits(), unit_name: unitValue('iUnit')
+      low_stock_threshold: iThrBaseUnits(), unit_name: unitValue('iUnit'),
+      crate_type_id: $('#iCrate')?.value || null
     };
     S.items.unshift(newItem);
     S.stock[newItem.id] = iOpenBaseUnits() || 10;
@@ -2866,7 +2903,8 @@ async function addItem(){
   const expiryDate=$('#iExpiry')?.value||null;
   const rec={business_id:S.biz.id,name,category:$('#iCat').value.trim()||'General',
     pack_price:packSell, cost_price:packCost, modes, low_stock_threshold:threshold,
-    barcode:$('#iBarcode').value.trim()||null, unit_name:unitValue('iUnit')};
+    barcode:$('#iBarcode').value.trim()||null, unit_name:unitValue('iUnit'),
+    crate_type_id:$('#iCrate')?.value||null};
 
   if(btn){ btn.disabled=true; btn.textContent=S.role==='manager'?'Sending…':'Adding…'; }
   try{
@@ -2934,6 +2972,7 @@ function editItem(id){
       <div class="field"><label>Alert in</label><select id="eThrMode" onchange="eThrInfo()"></select></div>
     </div>
     <p class="hint" id="eThrInfo" style="margin:-4px 0 12px"></p>
+    <div class="field"><label>Returnable Crate Type (optional)</label>${crateSelectHtml('eCrate',i.crate_type_id||'')}</div>
     ${suggestedUnit?`<p class="hint" style="margin:-2px 0 10px;color:var(--amber)">This item used to sell by single unit (${money(i.sell_price)} · ${i.units_per_pack}/pack), added back below as a <b>Unit</b> mode. Review and hit Save to restore it, or remove it if you don't want it.</p>`:''}
     <div class="field">
       <label>Other ways to sell this</label>
@@ -3011,7 +3050,8 @@ async function saveItem(id){
   const rec={name:$('#eName').value.trim(),category:$('#eCat').value.trim()||'General',
     pack_price:+$('#ePack').value||0, cost_price,
     low_stock_threshold:eThrBaseUnits(), modes,
-    barcode:$('#eBarcode').value.trim()||null, unit_name:unitValue('eUnit')};
+    barcode:$('#eBarcode').value.trim()||null, unit_name:unitValue('eUnit'),
+    crate_type_id:$('#eCrate')?.value||null};
 
   if(needsApproval('items')){
     const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
@@ -3043,6 +3083,158 @@ async function delItem(id){
   if(error) return err(error);
   await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'item_deleted',detail:i?.name||''});
   toast('Item deleted'); await loadData(); render();
+}
+
+/* ============================================================
+   CRATES & EMPTIES — returnable shells & glass bottles ledger
+   ============================================================ */
+function crateOverviewTable(){
+  if(!S.crateTypes.length) return '<div class="empty">No crate types yet. Create one below (e.g. NBC 24-Bottle) and link your drink items to it.</div>';
+  return `<table><thead><tr><th>Crate Type</th><th class="r">Full in Shop</th><th class="r">Empty in Shop</th><th class="r">Lent to Customers</th><th class="r">Total Owned</th></tr></thead>
+    <tbody>${S.crateTypes.map(ct=>{
+      const fullPacks=fullCratesFor(ct.id);
+      const fullShells=fullPacks>0?Math.ceil(fullPacks-1e-9):0;
+      const fullBtls=Math.round(fullPacks*ct.bottles_per_crate);
+      const empty=emptyCratesFor(ct.id);
+      const lent=lentCratesFor(ct.id);
+      const totShells=fullShells+empty.shells+lent.shells;
+      const totBtls=fullBtls+empty.bottles+lent.bottles;
+      return `<tr>
+        <td class="itemname"><div>${esc(ct.name)}</div><div class="cat">${ct.bottles_per_crate} bottles / crate</div></td>
+        <td class="r num" data-label="Full in Shop">${fmtCrateCount(fullShells,fullBtls)}</td>
+        <td class="r num" data-label="Empty in Shop">${fmtCrateCount(empty.shells,empty.bottles)}</td>
+        <td class="r num" data-label="Lent to Customers">${(lent.shells||lent.bottles)?`<span class="badge low">${fmtCrateCount(lent.shells,lent.bottles)}</span>`:'0'}</td>
+        <td class="r num" data-label="Total Owned"><b>${fmtCrateCount(totShells,totBtls)}</b></td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+function vCrates(v){
+  const canManage=S.role==='admin'||S.role==='manager';
+  const owingRows=S.customerCrates.filter(r=>Number(r.owed_shells)>0||Number(r.owed_bottles)>0);
+  v.innerHTML=`
+  <div class="pageHero">
+    <div>
+      <div class="phTitle">${icon('box','lg')} Crates & Empties</div>
+      <div class="phSubtitle">Track empty plastic crates and glass bottles in shop alongside crates lent to customers.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="hd"><h2>Crate Inventory Overview</h2><span class="desc">Full + Empty + Lent = Total Owned</span></div>
+    <div class="bd tight rtable" id="crateOverviewWrap">${crateOverviewTable()}</div>
+  </div>
+
+  ${owingRows.length?`<div class="card">
+    <div class="hd"><h2>Customers Holding Crates / Bottles</h2><span class="desc">Tap a customer to record returned empties</span></div>
+    <div class="bd tight rtable">
+      <table><thead><tr><th>Customer</th><th>Crate Type</th><th class="r">Owed</th><th class="r">Action</th></tr></thead>
+        <tbody>${owingRows.map(r=>{
+          const c=S.customers.find(x=>x.id===r.customer_id);
+          const ct=crateTypeOf(r.crate_type_id);
+          return `<tr>
+            <td class="itemname">${esc(c?.name||'Customer')}</td>
+            <td data-label="Crate Type">${esc(ct?.name||'Crate')}</td>
+            <td class="r num" data-label="Owed"><span class="badge low">${fmtCrateCount(r.owed_shells,r.owed_bottles)}</span></td>
+            <td class="r"><button class="btn ghost sm" onclick="go('customers');setTimeout(()=>openCustomer('${r.customer_id}'),80)">Record Return</button></td>
+          </tr>`;
+        }).join('')}</tbody></table>
+    </div>
+  </div>`:''}
+
+  ${canManage?`
+  <div class="card">
+    <div class="hd"><h2>Create Crate Type</h2><span class="desc">Shared across drinks that use the same bottle & shell (e.g. Coke, Fanta, Sprite)</span></div>
+    <div class="bd">
+      <div class="frow">
+        <div class="field"><label>Crate Type Name</label><input id="ctName" placeholder="e.g. NBC 24-Bottle"></div>
+        <div class="field"><label>Bottles per Crate</label><input id="ctBpc" type="number" min="1" step="1" value="24"></div>
+      </div>
+      <button class="btn primary" onclick="createCrateType()">${icon('plus')} Create Crate Type</button>
+    </div>
+  </div>
+
+  ${S.crateTypes.length?`<div class="card">
+    <div class="hd"><h2>Adjust / Reconcile Empties</h2><span class="desc">Record opening empty stock, broken bottles, or physical count corrections</span></div>
+    <div class="bd">
+      <div class="frow">
+        <div class="field"><label>Crate Type</label><select id="caType" onchange="updateCrateAdjHint()">${S.crateTypes.map(ct=>`<option value="${ct.id}">${esc(ct.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Adjustment Type</label>
+          <select id="caKind" onchange="updateCrateAdjHint()">
+            <option value="opening">Opening Empty Stock (add)</option>
+            <option value="breakage">Breakage / Lost (deduct)</option>
+            <option value="reconcile">Manual Count Correction (set exact count)</option>
+          </select>
+        </div>
+      </div>
+      <p class="hint" id="caCurrentHint" style="margin:-4px 0 12px"></p>
+      <div class="frow">
+        <div class="field"><label id="caShellsLbl">Shells (Crates)</label><input id="caShells" type="number" min="0" step="1" value="0"></div>
+        <div class="field"><label id="caBottlesLbl">Bottles</label><input id="caBottles" type="number" min="0" step="1" value="0"></div>
+      </div>
+      <div class="field"><label>Note (optional)</label><input id="caNote" placeholder="e.g. Opening empties or broken bottles"></div>
+      <button class="btn primary" onclick="adjustCrateEmpties()">Save Adjustment</button>
+    </div>
+  </div>`:''}
+  `:''}`;
+  if(canManage && S.crateTypes.length) updateCrateAdjHint();
+}
+function updateCrateAdjHint(){
+  const typeId=$('#caType')?.value, kind=$('#caKind')?.value;
+  const hint=$('#caCurrentHint'); if(!hint||!typeId) return;
+  const cur=emptyCratesFor(typeId);
+  hint.textContent=`Current empty in shop: ${fmtCrateCount(cur.shells,cur.bottles)}.`;
+  const sl=$('#caShellsLbl'), bl=$('#caBottlesLbl');
+  if(kind==='reconcile'){
+    if(sl) sl.textContent='Actual Counted Shells';
+    if(bl) bl.textContent='Actual Counted Bottles';
+  }else if(kind==='breakage'){
+    if(sl) sl.textContent='Broken / Lost Shells';
+    if(bl) bl.textContent='Broken / Lost Bottles';
+  }else{
+    if(sl) sl.textContent='Opening Shells to Add';
+    if(bl) bl.textContent='Opening Bottles to Add';
+  }
+}
+async function createCrateType(){
+  const name=($('#ctName')?.value||'').trim();
+  const bpc=Math.floor(+($('#ctBpc')?.value)||0);
+  if(!name) return toast('Enter a crate type name',true);
+  if(bpc<1) return toast('Bottles per crate must be at least 1',true);
+  const {error}=await sb.from('crate_types').insert({business_id:S.biz.id,name,bottles_per_crate:bpc});
+  if(error) return err(error);
+  await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'crate_adjusted',detail:`Created crate type "${name}" (${bpc} bottles/crate)`});
+  toast('Crate type created');
+  await loadData(); render();
+}
+async function adjustCrateEmpties(){
+  const typeId=$('#caType')?.value, kind=$('#caKind')?.value;
+  const sh=Math.max(0,Math.floor(+($('#caShells')?.value)||0));
+  const bt=Math.max(0,Math.floor(+($('#caBottles')?.value)||0));
+  const note=($('#caNote')?.value||'').trim()||null;
+  const ct=crateTypeOf(typeId); if(!ct) return;
+  const cur=emptyCratesFor(typeId);
+  let dShells=0, dBottles=0;
+  if(kind==='opening'){
+    if(sh===0&&bt===0) return toast('Enter shells or bottles to add',true);
+    dShells=sh; dBottles=bt;
+  }else if(kind==='breakage'){
+    if(sh===0&&bt===0) return toast('Enter broken or lost shells/bottles',true);
+    dShells=-sh; dBottles=-bt;
+  }else{
+    dShells=sh-cur.shells; dBottles=bt-cur.bottles;
+    if(dShells===0&&dBottles===0) return toast('Count matches current empty stock',true);
+  }
+  const {error}=await sb.from('crate_movements').insert({
+    business_id:S.biz.id, crate_type_id:typeId, movement_type:kind,
+    shop_shells_delta:dShells, shop_bottles_delta:dBottles,
+    note, created_by:S.user.id
+  });
+  if(error) return err(error);
+  const kindLabel={opening:'Opening empties',breakage:'Breakage/loss',reconcile:'Empty count reconciled'}[kind]||kind;
+  const detail=`${ct.name} (${kindLabel}): ${dShells>=0?'+':''}${dShells} shells, ${dBottles>=0?'+':''}${dBottles} btls${note?' — '+note:''}`;
+  await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'crate_adjusted',detail});
+  toast('Empties updated');
+  await loadData(); render();
 }
 
 /* ============================================================
@@ -3083,6 +3275,9 @@ function vRestock(v){
           <div class="field"><label>Receipt Date</label><input id="rDate" type="date" value="${today()}"></div>
         </div>
         <p class="hint" id="rInfo" style="margin:-4px 0 6px;font-weight:600;color:var(--green)"></p>
+        <div id="rCrateBox" class="hidden" style="margin-top:8px">
+          <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer"><input id="rCrateSwap" type="checkbox" checked style="width:auto"> Swapped with empty crates from shop</label>
+        </div>
       </div>
 
       <!-- Step 3: Cost Basis -->
@@ -3127,6 +3322,7 @@ function rModeOptions(){
   const i=S.items.find(x=>x.id===$('#rItem').value); if(!i) return;
   const opts=[`<option value="pack">${esc(pluralize(i.unit_name||'Pack',2))}</option>`].concat(itemModes(i).map(m=>`<option value="${esc(m.name)}">${esc(m.name)}</option>`));
   $('#rMode').innerHTML=opts.join('');
+  const rcb=$('#rCrateBox'); if(rcb) rcb.classList.toggle('hidden',!i.crate_type_id);
   rPackInfo();
   if($('#rUpdatePrice')?.checked) renderRestockPriceFields();
 }
@@ -3186,13 +3382,26 @@ function rPackInfo(){
 }
 // shared by the immediate path (addPurchase) and the approval path
 // (approveChange) so the audit-narrative logic only lives in one place
-async function applyRestock(item_id,qty,base,unit_cost,entry_date,actorId,newCost,newPackPrice,newModePrices){
+async function applyRestock(item_id,qty,base,unit_cost,entry_date,actorId,newCost,newPackPrice,newModePrices,swapCrates){
   const it=S.items.find(i=>i.id===item_id); if(!it) return {error:{message:'Item no longer exists'}};
   const before=onHand(item_id);
   const stockValueBefore=S.items.reduce((a,i)=>a+onHand(i.id)*Number(i.cost_price),0);
   const rec={business_id:S.biz.id,item_id,quantity:qty,base_units:base,unit_cost:unit_cost||0,entry_date:entry_date||today(),created_by:actorId};
   const {error}=await sb.from('purchases').insert(rec);
   if(error) return {error};
+  if(swapCrates && it.crate_type_id){
+    const ct=crateTypeOf(it.crate_type_id);
+    const shellsOut=Math.floor(base);
+    const bottlesOut=Math.round(base*(ct?ct.bottles_per_crate:24));
+    if(shellsOut>0||bottlesOut>0){
+      const {error:crErr}=await sb.from('crate_movements').insert({
+        business_id:S.biz.id, crate_type_id:it.crate_type_id, movement_type:'restock_swap',
+        shop_shells_delta:-shellsOut, shop_bottles_delta:-bottlesOut,
+        note:`Restock swap: ${it.name}`, created_by:actorId
+      });
+      if(crErr) console.error('restock crate_movements insert failed:',crErr);
+    }
+  }
 
   let priceNote='';
   const itemUpdate={};
@@ -3257,14 +3466,15 @@ async function addPurchase(){
     newModePrices=itemModes(it).map((m,idx)=>({name:m.name,price:+$('#rModePrice'+idx).value||0}));
   }
   const expiryDate=$('#rExpiry')?.value||null;
+  const swapCrates=!!(it?.crate_type_id && $('#rCrateSwap')?.checked);
   if(needsApproval('restock')){
     const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
-      action_type:'restock',item_id,payload:{item_id,qty,base,unit_cost,entry_date,newCost,newPackPrice,newModePrices,expiryDate}});
+      action_type:'restock',item_id,payload:{item_id,qty,base,unit_cost,entry_date,newCost,newPackPrice,newModePrices,expiryDate,swapCrates}});
     if(error) return err(error);
     toast('Sent for approval'); render();
     return;
   }
-  const {error,auditErr,addedLabel}=await applyRestock(item_id,qty,base,unit_cost,entry_date,S.user.id,newCost,newPackPrice,newModePrices);
+  const {error,auditErr,addedLabel}=await applyRestock(item_id,qty,base,unit_cost,entry_date,S.user.id,newCost,newPackPrice,newModePrices,swapCrates);
   if(error) return err(error);
   if(expiryDate){
     const {error:expErr}=await sb.rpc('add_expiry_batch',{p_item_id:item_id,p_expiry_date:expiryDate});
@@ -4783,6 +4993,9 @@ const AUDIT_META={
   item_added:              {label:'Item added',           cls:'blue'},
   item_updated:            {label:'Item updated',         cls:'blue'},
   item_deleted:            {label:'Item deleted',         cls:'neg'},
+  crate_lent:              {label:'Crates lent',          cls:'neg'},
+  crate_returned:          {label:'Crates returned',      cls:'pos'},
+  crate_adjusted:          {label:'Crates adjusted',      cls:'gold'},
   change_approved:         {label:'Change approved',      cls:'pos'},
   change_rejected:         {label:'Change rejected',      cls:'neg'},
   member_removed:          {label:'Member removed',       cls:'neg'},
@@ -5466,7 +5679,7 @@ async function approveChange(id,silent){
       if(error) throw error;
     }else if(c.action_type==='restock'){
       const p=c.payload;
-      const {error,detail}=await applyRestock(p.item_id,p.qty,p.base,p.unit_cost,p.entry_date,c.requested_by,p.newCost,p.newPackPrice,p.newModePrices);
+      const {error,detail}=await applyRestock(p.item_id,p.qty,p.base,p.unit_cost,p.entry_date,c.requested_by,p.newCost,p.newPackPrice,p.newModePrices,p.swapCrates);
       if(error) throw error;
       if(p.expiryDate) await sb.rpc('add_expiry_batch',{p_item_id:p.item_id,p_expiry_date:p.expiryDate});
       applyDetail=detail;
@@ -5801,7 +6014,7 @@ async function confirmBranchCopyItems(){
     const rec={business_id:S.biz.id, name:i.name, category:i.category||'General',
       pack_price:i.pack_price, cost_price:i.cost_price, modes:i.modes||[],
       low_stock_threshold:i.low_stock_threshold||0, unit_name:i.unit_name||'Pack',
-      barcode:i.barcode||null};
+      barcode:i.barcode||null, crate_type_id:i.crate_type_id||null};
     const {error}=await sb.from('items').insert(rec);
     if(error){ fail++; console.error('branch copy failed for',i.name,error); } else ok++;
   }
@@ -6085,6 +6298,7 @@ function vSell(v){
         </div>
       </div>
       <div class="citems" id="cartItems">${cartRows()}</div>
+      <div id="cartCrateBox"></div>
       <div class="cfoot">
         <div class="total"><span class="lbl">Total to Pay</span><span class="amt num" id="cartTotal">${money(cartTotal())}</span></div>
         <div class="ccount" id="cartCount">${cartCount()} item(s) in this sale</div>
@@ -6097,6 +6311,7 @@ function vSell(v){
   const activeTab=S.saleTabs[S.activeSaleIdx];
   const cs=$('#custSearch'); if(cs) cs.value=activeTab.custName||'';
   const cp=$('#custPhone'); if(cp) cp.value=activeTab.custPhone||'';
+  renderCartCrateBox();
   setupCartFabVisibility();
 }
 // the floating "jump to cart" button is pinned bottom-right the whole time
@@ -6321,10 +6536,89 @@ function cartSetQty(idx,val){
   l.qty=qty; refreshCart();
 }
 function cartRemove(idx){ S.cart.splice(idx,1); refreshCart(); }
-function clearCart(){ S.cart=[]; refreshCart(); }
+function clearCart(){ S.cart=[]; S._crateReturn=null; refreshCart(); }
+function cartExpectedCrates(){
+  const groups={};
+  S.cart.forEach(l=>{
+    const item=S.items.find(i=>i.id===l.itemId);
+    if(!item||!item.crate_type_id) return;
+    const ct=crateTypeOf(item.crate_type_id); if(!ct) return;
+    const perPack=l.baseUnits>0?Math.round(1/l.baseUnits):0;
+    let sh=0, bt=0;
+    if(l.isPack){ sh=l.qty; bt=l.qty*ct.bottles_per_crate; }
+    else if(perPack===ct.bottles_per_crate){ bt=l.qty; }
+    if(sh===0&&bt===0) return;
+    if(!groups[ct.id]) groups[ct.id]={crateTypeId:ct.id,name:ct.name,bpc:ct.bottles_per_crate,expShells:0,expBottles:0};
+    groups[ct.id].expShells+=sh;
+    groups[ct.id].expBottles+=bt;
+  });
+  return Object.values(groups);
+}
+function renderCartCrateBox(){
+  const box=$('#cartCrateBox'); if(!box) return;
+  const groups=cartExpectedCrates();
+  if(!groups.length){ box.innerHTML=''; S._crateReturn=null; return; }
+  if(!S._crateReturn) S._crateReturn={complete:true,entries:{}};
+  const complete=S._crateReturn.complete!==false;
+  box.innerHTML=`<div style="padding:10px 14px;border-top:1px solid var(--line);background:#FAF8F2">
+    <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;cursor:pointer">
+      <input type="checkbox" id="crateCompleteChk" ${complete?'checked':''} style="width:auto" onchange="toggleCrateComplete(this.checked)">
+      Customer returned complete empties
+    </label>
+    ${complete?'':`<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+      ${groups.map(g=>{
+        const st=S._crateReturn.entries[g.crateTypeId]||{shells:g.expShells,bottles:g.expBottles};
+        const retSh=Math.min(g.expShells,Math.max(0,Number(st.shells??g.expShells)));
+        const retBt=Math.min(g.expBottles,Math.max(0,Number(st.bottles??g.expBottles)));
+        const lentSh=Math.max(0,g.expShells-retSh), lentBt=Math.max(0,g.expBottles-retBt);
+        return `<div style="padding:8px 10px;background:#fff;border:1px solid var(--line);border-radius:8px">
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">${esc(g.name)} <span class="hint" style="font-weight:400">(expected ${fmtCrateCount(g.expShells,g.expBottles)})</span></div>
+          <div class="frow" style="margin-bottom:4px">
+            <div class="field" style="margin-bottom:0"><label style="font-size:11px">Shells returned</label><input type="number" min="0" max="${g.expShells}" step="1" value="${retSh}" oninput="setCrateReturnInput('${g.crateTypeId}','shells',this.value)"></div>
+            <div class="field" style="margin-bottom:0"><label style="font-size:11px">Bottles returned</label><input type="number" min="0" max="${g.expBottles}" step="1" value="${retBt}" oninput="setCrateReturnInput('${g.crateTypeId}','bottles',this.value)"></div>
+          </div>
+          <div id="crateShort-${g.crateTypeId}" class="hint" style="font-size:11.5px;font-weight:600;color:${(lentSh||lentBt)?'var(--amber)':'var(--green)'}">${(lentSh||lentBt)?`Lending: ${fmtCrateCount(lentSh,lentBt)} (customer name required)`:'Complete return — no shortage'}</div>
+        </div>`;
+      }).join('')}
+    </div>`}
+  </div>`;
+}
+function toggleCrateComplete(checked){
+  if(!S._crateReturn) S._crateReturn={complete:true,entries:{}};
+  S._crateReturn.complete=checked;
+  renderCartCrateBox();
+}
+function setCrateReturnInput(typeId,field,val){
+  if(!S._crateReturn) S._crateReturn={complete:false,entries:{}};
+  const g=cartExpectedCrates().find(x=>x.crateTypeId===typeId); if(!g) return;
+  if(!S._crateReturn.entries[typeId]) S._crateReturn.entries[typeId]={shells:g.expShells,bottles:g.expBottles};
+  S._crateReturn.entries[typeId][field]=Math.max(0,Math.floor(+val||0));
+  const st=S._crateReturn.entries[typeId];
+  const lentSh=Math.max(0,g.expShells-Math.min(g.expShells,st.shells));
+  const lentBt=Math.max(0,g.expBottles-Math.min(g.expBottles,st.bottles));
+  const el=$('#crateShort-'+typeId);
+  if(el){
+    el.style.color=(lentSh||lentBt)?'var(--amber)':'var(--green)';
+    el.textContent=(lentSh||lentBt)?`Lending: ${fmtCrateCount(lentSh,lentBt)} (customer name required)`:'Complete return — no shortage';
+  }
+}
+function buildSaleCrateEntries(){
+  const groups=cartExpectedCrates();
+  if(!groups.length) return [];
+  const complete=!S._crateReturn||S._crateReturn.complete!==false;
+  return groups.map(g=>{
+    const st=(!complete&&S._crateReturn?.entries?.[g.crateTypeId])||null;
+    const retShells=complete?g.expShells:Math.max(0,Math.floor(Number(st?.shells??g.expShells)));
+    const retBottles=complete?g.expBottles:Math.max(0,Math.floor(Number(st?.bottles??g.expBottles)));
+    const lentShells=Math.max(0,g.expShells-retShells);
+    const lentBottles=Math.max(0,g.expBottles-retBottles);
+    return {crateTypeId:g.crateTypeId,name:g.name,expShells:g.expShells,expBottles:g.expBottles,retShells,retBottles,lentShells,lentBottles};
+  });
+}
 function refreshCart(){
   const items=$('#cartItems'); if(!items) return; // not on sell page
   items.innerHTML=cartRows();
+  renderCartCrateBox();
   $('#cartTotal').textContent=money(cartTotal());
   $('#cartCount').textContent=cartCount()+' item(s) in this sale';
   $('#checkoutBtn').disabled=!S.cart.length;
@@ -6341,7 +6635,9 @@ async function checkout(){
   const typedName=($('#custSearch')?.value||'').trim();
   const typedPhone=($('#custPhone')?.value||'').trim();
   let custId=S.saleCustId||null;
-  if(onCredit && !custId && !typedName) return toast('Enter a customer name for a credit sale',true);
+  const crateEntries=buildSaleCrateEntries();
+  const hasCrateShortage=crateEntries.some(e=>e.lentShells>0||e.lentBottles>0);
+  if((onCredit||hasCrateShortage) && !custId && !typedName) return toast(onCredit?'Enter a customer name for a credit sale':'Enter a customer name when lending crates or bottles',true);
   const total=cartTotal(), cnt=cartCount();
   const shownName = custId ? (S.customers.find(c=>c.id===custId)||{}).name : (typedName||'Walk-in');
   if(!confirm(`Complete sale?\n\n${cnt} item(s)\nTotal: ${money(total)}\nCustomer: ${shownName}\n${onCredit?'ON CREDIT':'Paid by '+S.payMode}`)) return;
@@ -6372,13 +6668,14 @@ async function checkout(){
     return;
   }
   const ctx={bizId:S.biz.id, staffId:S.user.id, staffName:S.user.user_metadata?.full_name||S.user.email,
-    cart:[...S.cart], onCredit, typedName, typedPhone, custId, payMode:S.payMode, total, cnt, shownName};
+    cart:[...S.cart], onCredit, typedName, typedPhone, custId, payMode:S.payMode, total, cnt, shownName, crateEntries};
   const occurredAt=new Date().toISOString(), deviceId=getDeviceId();
+  const lentCrates=crateEntries.filter(e=>e.lentShells>0||e.lentBottles>0);
   const receiptSnap={bizName:S.biz.name,date:new Date(),lines:S.cart.map(l=>({name:l.name,mode:l.mode,isPack:l.isPack,qty:l.qty,price:l.price})),
-    total,custName:shownName,method:onCredit?'credit':S.payMode};
+    total,custName:shownName,method:onCredit?'credit':S.payMode,lentCrates};
   try{
     await performSale(ctx,{isOfflineReplay:false,occurredAt,deviceId});
-    S.cart=[]; S.saleCustId=null;
+    S.cart=[]; S.saleCustId=null; S._crateReturn=null;
     if(S.saleTabs){ const t=S.saleTabs[S.activeSaleIdx]; t.cart=S.cart; t.custId=null; t.custName=''; t.custPhone=''; }
     toast(onCredit?`Credit sale: ${money(total)}`:`Sale complete: ${money(total)}`);
     await loadData(); render();
@@ -6393,7 +6690,7 @@ async function checkout(){
       await idbQueueAdd({qid:genQid(),kind:'sale',ctx,occurredAt,deviceId});
       ctx.cart.forEach(l=>{ S.stock[l.itemId]=Math.max(0,(Number(S.stock[l.itemId])||0)-l.baseUnits*l.qty); });
       if(onCredit && custId) S.balances[custId]=(Number(S.balances[custId])||0)+total;
-      S.cart=[]; S.saleCustId=null;
+      S.cart=[]; S.saleCustId=null; S._crateReturn=null;
       if(S.saleTabs){ const t=S.saleTabs[S.activeSaleIdx]; t.cart=S.cart; t.custId=null; t.custName=''; t.custPhone=''; }
       toast('No internet connection — sale saved offline, will sync automatically');
       render();
@@ -6440,6 +6737,28 @@ async function performSale(ctx, opts){
     entry_date:entryDate,occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged}));
   const {error}=await sb.from('sales').insert(rows);
   if(error) throw error;
+  const crateEntries=ctx.crateEntries||[];
+  if(crateEntries.length){
+    const crateRows=crateEntries.filter(e=>e.retShells>0||e.retBottles>0||e.lentShells>0||e.lentBottles>0).map(e=>({
+      business_id:bizId, crate_type_id:e.crateTypeId,
+      customer_id:(e.lentShells>0||e.lentBottles>0)?custId:null,
+      movement_type:'sale_return',
+      shop_shells_delta:e.retShells, shop_bottles_delta:e.retBottles,
+      cust_shells_delta:e.lentShells, cust_bottles_delta:e.lentBottles,
+      note:`Sale to ${shownName}`, created_by:staffId
+    }));
+    if(crateRows.length){
+      const {error:crErr}=await sb.from('crate_movements').insert(crateRows);
+      if(crErr) console.error('crate_movements insert failed:',crErr);
+    }
+    const lentEntries=crateEntries.filter(e=>e.lentShells>0||e.lentBottles>0);
+    if(lentEntries.length){
+      const lentSummary=lentEntries.map(e=>`${e.name}: ${fmtCrateCount(e.lentShells,e.lentBottles)}`).join('; ');
+      await sb.from('audit_log').insert({business_id:bizId,user_id:staffId,action:'crate_lent',
+        detail:`${shownName} borrowed ${lentSummary} (sale by ${staffName})${isOfflineReplay?' (synced from offline queue)':''}`,
+        occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged});
+    }
+  }
   // stock moves are computed from local state before loadData() refreshes it, and
   // spelled out via breakdownQty() (e.g. "3 Bags + 1 Mudu") rather than a bare
   // decimal, both for how much moved and what's left, in the item's own unit word.
@@ -6494,6 +6813,10 @@ function showReceipt(snap){
       </div>
       ${snap.lines.map(l=>`<div class="rline"><span>${esc(l.name)}${l.mode&&!l.isPack?` (${esc(l.mode)})`:''} × ${l.qty}</span><span class="num">${money(l.price*l.qty)}</span></div>`).join('')}
       <div class="rline tot"><span>Total</span><span class="num">${money(snap.total)}</span></div>
+      ${(snap.lentCrates&&snap.lentCrates.length)?`<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);font-size:12px">
+        <div style="font-weight:700;margin-bottom:3px">Crates / Bottles Lent:</div>
+        ${snap.lentCrates.map(e=>`<div class="rline"><span>${esc(e.name)}</span><span class="num">${fmtCrateCount(e.lentShells,e.lentBottles)}</span></div>`).join('')}
+      </div>`:''}
     </div>
     <div class="frow noprint" style="margin-top:14px">
       ${isNative
@@ -6515,6 +6838,9 @@ function receiptWaText(snap){
     s+=`${name} — ${money(l.price*l.qty)}\n`;
   });
   s+=`—————————————\nTotal: ${money(snap.total)}`;
+  if(snap.lentCrates&&snap.lentCrates.length){
+    s+=`\nCrates/Bottles Lent: ${snap.lentCrates.map(e=>`${e.name} (${fmtCrateCount(e.lentShells,e.lentBottles)})`).join(', ')}`;
+  }
   return s;
 }
 // no phone number in the link on purpose — opens WhatsApp's own share
@@ -6834,6 +7160,9 @@ function customerTable(){
   return `<table><thead><tr><th>Customer</th><th class="r">Total Spent</th><th class="r">Visits</th><th class="r">Debt Balance</th><th class="r" style="width:140px">WhatsApp</th></tr></thead>
     <tbody>${list.map((c,i)=>{
       const bal=balanceOf(c.id);
+      const owedCr=customerOwedCrates(c.id);
+      const crSh=owedCr.reduce((a,r)=>a+Number(r.owed_shells||0),0), crBt=owedCr.reduce((a,r)=>a+Number(r.owed_bottles||0),0);
+      const crateBadge=(crSh>0||crBt>0)?` <span class="badge low">owes ${fmtCrateCount(crSh,crBt)}</span>`:'';
       const initial = (c.name||'C').charAt(0).toUpperCase();
       const rank=(S._custSort==='spend'&&!q&&i<3)?`<span style="color:var(--gold);font-weight:800;margin-right:4px">#${i+1}</span>`:'';
       return `<tr>
@@ -6848,12 +7177,12 @@ function customerTable(){
         </td>
         <td class="r num" style="cursor:pointer" onclick="openCustomer('${c.id}')" data-label="Total Spent">${money(sp(c.id))}</td>
         <td class="r num" style="cursor:pointer" onclick="openCustomer('${c.id}')" data-label="Visits">${vs(c.id)}</td>
-        <td class="r" style="cursor:pointer" onclick="openCustomer('${c.id}')" data-label="Debt Balance">${bal>0?`<span class="badge neg">owes ${money(bal)}</span>`:'<span class="badge ok">settled</span>'}</td>
+        <td class="r" style="cursor:pointer" onclick="openCustomer('${c.id}')" data-label="Debt Balance">${bal>0?`<span class="badge neg">owes ${money(bal)}</span>`:(crateBadge?'':'<span class="badge ok">settled</span>')}${crateBadge}</td>
         <td class="r">
           <div style="display:flex;gap:4px;justify-content:flex-end">
             ${c.phone?`
               <button class="btn ghost sm" onclick='event.stopPropagation();waCustomer("${c.id}","thanks")' title="Send thank-you">${icon('chat')} Thanks</button>
-              ${bal>0?`<button class="btn ghost sm" style="color:var(--red);border-color:#E8C9C5" onclick='event.stopPropagation();waCustomer("${c.id}","reminder")' title="Send reminder">Remind</button>`:''}
+              ${(bal>0||crSh>0||crBt>0)?`<button class="btn ghost sm" style="color:var(--red);border-color:#E8C9C5" onclick='event.stopPropagation();waCustomer("${c.id}","reminder")' title="Send reminder">Remind</button>`:''}
             `:'<span class="hint">—</span>'}
           </div>
         </td>
@@ -6877,7 +7206,7 @@ async function addCustomer(){
   toast('Customer added'); await loadData(); vCustomers($('#view'));
 }
 async function openCustomer(id){
-  const c=S.customers.find(x=>x.id===id), bal=balanceOf(id);
+  const c=S.customers.find(x=>x.id===id), bal=balanceOf(id), owedCr=customerOwedCrates(id);
   const {data,error}=await sb.from('customer_transactions').select('*').eq('customer_id',id).order('created_at',{ascending:false}).limit(60);
   if(error) return err(error);
   const fmt=t=>new Date(t).toLocaleString('en-NG',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
@@ -6892,6 +7221,25 @@ async function openCustomer(id){
         <button class="btn ghost sm" onclick='waCustomer("${id}","thanks")'>${icon('chat')} Thank you</button>
         <button class="btn ghost sm" onclick='waCustomer("${id}","custom")'>${icon('chat')} Custom message</button>
       </div>`:'<p class="hint" style="margin-bottom:14px">Add a phone number (edit via re-adding the customer) to message them on WhatsApp.</p>'}
+      ${owedCr.length?`<div class="card" style="margin-bottom:14px;box-shadow:none;border:1px solid #F2D7A6;background:#FFFDF7">
+        <div class="hd"><h2 style="font-size:15px">Borrowed Crates & Bottles</h2><span class="desc">Record returned empties</span></div>
+        <div class="bd" style="display:flex;flex-direction:column;gap:10px">
+          ${owedCr.map(r=>{
+            const ct=crateTypeOf(r.crate_type_id);
+            return `<div style="padding:10px;background:#fff;border:1px solid var(--line);border-radius:8px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <b>${esc(ct?.name||'Crate')}</b>
+                <span class="badge low">owes ${fmtCrateCount(r.owed_shells,r.owed_bottles)}</span>
+              </div>
+              <div class="frow" style="align-items:flex-end;margin-bottom:0">
+                <div class="field" style="margin-bottom:0"><label>Shells returned</label><input id="crRetSh-${r.crate_type_id}" type="number" min="0" max="${r.owed_shells}" step="1" value="${r.owed_shells}"></div>
+                <div class="field" style="margin-bottom:0"><label>Bottles returned</label><input id="crRetBt-${r.crate_type_id}" type="number" min="0" max="${r.owed_bottles}" step="1" value="${r.owed_bottles}"></div>
+                <div class="field" style="margin-bottom:0;flex:0 0 auto"><button class="btn primary sm" onclick="recordCustomerCrateReturn('${id}','${r.crate_type_id}')">Record Return</button></div>
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>`:''}
       <div class="frow" style="align-items:flex-end">
         <div class="field"><label>Amount (₦)</label><input id="ctxAmt" type="number" min="1" step="1" placeholder="0"></div>
         <div class="field"><label>Note (optional)</label><input id="ctxNote" placeholder="e.g. part payment"></div>
@@ -6992,14 +7340,40 @@ async function delCtx(txId){
   if(error) return err(error);
   toast('Deleted'); await loadData(); render();
 }
+async function recordCustomerCrateReturn(custId,crateTypeId){
+  const c=S.customers.find(x=>x.id===custId);
+  const ct=crateTypeOf(crateTypeId);
+  const owed=customerOwedCrates(custId).find(r=>r.crate_type_id===crateTypeId);
+  if(!c||!owed) return;
+  const retSh=Math.max(0,Math.floor(+($('#crRetSh-'+crateTypeId)?.value)||0));
+  const retBt=Math.max(0,Math.floor(+($('#crRetBt-'+crateTypeId)?.value)||0));
+  if(retSh===0&&retBt===0) return toast('Enter shells or bottles returned',true);
+  if(retSh>Number(owed.owed_shells||0)||retBt>Number(owed.owed_bottles||0)) return toast('Cannot return more than owed',true);
+  const {error}=await sb.from('crate_movements').insert({
+    business_id:S.biz.id, crate_type_id:crateTypeId, customer_id:custId,
+    movement_type:'customer_return',
+    shop_shells_delta:retSh, shop_bottles_delta:retBt,
+    cust_shells_delta:-retSh, cust_bottles_delta:-retBt,
+    note:`Returned by ${c.name}`, created_by:S.user.id
+  });
+  if(error) return err(error);
+  await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'crate_returned',
+    detail:`${c.name} returned ${fmtCrateCount(retSh,retBt)} (${ct?.name||'Crate'})`});
+  toast('Crate return recorded');
+  await loadData(); render(); setTimeout(()=>openCustomer(custId),60);
+}
 function waCustomer(id,kind){
   const c=S.customers.find(x=>x.id===id); if(!c||!c.phone) return toast('No phone number saved',true);
-  const bal=balanceOf(id);
+  const bal=balanceOf(id), owedCr=customerOwedCrates(id);
+  const crateLine=owedCr.length?owedCr.map(r=>`${crateTypeOf(r.crate_type_id)?.name||'Crates'} (${fmtCrateCount(r.owed_shells,r.owed_bottles)})`).join(', '):'';
   let msg;
   if(kind==='reminder'){
     if(bal>0){
       const tmpl=S.biz.reminder_message||`Hello {name}, this is a friendly reminder from ${S.biz.name}. Your outstanding balance is {balance}. Kindly arrange payment when convenient. Thank you!`;
       msg=tmpl.replace(/\{name\}/g,c.name).replace(/\{balance\}/g,money(bal));
+      if(crateLine) msg+=`\nAlso, please remember to return your borrowed empties: ${crateLine}.`;
+    }else if(crateLine){
+      msg=`Hello ${c.name}, this is a friendly reminder from ${S.biz.name} to please return your borrowed empties: ${crateLine}. Thank you!`;
     }else{
       msg=`Hello ${c.name}, thank you for your continued patronage!`;
     }
@@ -7450,7 +7824,7 @@ async function resetData(includeItems){
   try{
     const bid=S.biz.id;
     // delete transactional rows first (FK-safe order)
-    for(const tbl of ['sales','purchases','adjustments','reconciliations','customer_transactions']){
+    for(const tbl of ['sales','purchases','adjustments','reconciliations','customer_transactions','crate_movements']){
       const {error}=await sb.from(tbl).delete().eq('business_id',bid); if(error) throw error;
     }
     await sb.from('customers').delete().eq('business_id',bid);

@@ -6629,10 +6629,9 @@ function cartExpectedCrates(){
     const item=S.items.find(i=>i.id===l.itemId);
     if(!item||!item.crate_type_id) return;
     const ct=crateTypeOf(item.crate_type_id); if(!ct) return;
-    const perPack=l.baseUnits>0?Math.round(1/l.baseUnits):0;
     let sh=0, bt=0;
     if(l.isPack){ sh=l.qty; bt=l.qty*ct.bottles_per_crate; }
-    else if(perPack===ct.bottles_per_crate){ bt=l.qty; }
+    else if(l.baseUnits>0){ bt=Math.round(l.qty*l.baseUnits*ct.bottles_per_crate); }
     if(sh===0&&bt===0) return;
     if(!groups[ct.id]) groups[ct.id]={crateTypeId:ct.id,name:ct.name,bpc:ct.bottles_per_crate,expShells:0,expBottles:0};
     groups[ct.id].expShells+=sh;

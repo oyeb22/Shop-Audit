@@ -307,6 +307,39 @@ td.r,th.r{text-align:right} td.c,th.c{text-align:center}
 .prod .opt .addBtn{font-size:11px;font-weight:700;background:var(--green);color:#fff;padding:3px 8px;border-radius:6px;flex:0 0 auto}
 .prod .pcat{font-size:11px;color:var(--muted);margin-top:1px}
 .prod .pbadges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.prod .deskModes{display:none}
+@media(min-width:861px){
+  .prod .deskModes{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+  .prod .modeTag{display:none}
+  .prod .deskModePill{font-size:11.5px;font-weight:600;padding:4px 8px;border-radius:7px;border:1px solid var(--line);background:#FCFAF5;color:var(--ink);cursor:pointer;transition:.12s;white-space:nowrap}
+  .prod .deskModePill:hover{border-color:var(--green);background:#EAF3ED;color:var(--green-d)}
+}
+.expBanner{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px;margin-bottom:12px;border-radius:10px;background:#FEF6E6;border:1px solid #F2D7A6;color:#8A5A12;font-size:13px}
+.expBanner .ic{width:15px;height:15px;flex:0 0 auto;color:var(--amber)}
+.expBanner .expAction{margin-left:auto;font-weight:700;color:var(--green-d);text-decoration:underline;cursor:pointer;background:none;border:none;padding:0;font-size:12.5px}
+.itemsTopBar{display:flex;align-items:stretch;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.itemsTopBar .stats{flex:1;margin-bottom:0;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.itemsTopBar .stat{padding:11px 14px}
+.itemsTopBar .stat .value{font-size:22px}
+.itemsTopAddBtn{display:flex;align-items:center;justify-content:center;white-space:nowrap;padding:0 18px;border-radius:14px;font-size:14px}
+.itemsStockCol{padding-right:28px!important}
+.itemsActBtns{display:inline-flex;gap:6px;justify-content:flex-end;align-items:center}
+@media(max-width:640px){
+  .itemsTopBar{flex-direction:column}
+  .itemsTopBar .stats{grid-template-columns:repeat(3,1fr)}
+  .itemsTopAddBtn{width:100%;min-height:44px}
+  .itemsRtable tr:not(.catHeadRow){display:grid;grid-template-columns:1fr auto;gap:4px 10px;margin:10px 12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+  .itemsRtable td{padding:3px 0}
+  .itemsRtable td.itemname{grid-column:1;grid-row:1;border-bottom:none;padding-bottom:0;margin-bottom:0}
+  .itemsRtable td.itemsPriceCol{grid-column:2;grid-row:1;align-self:start;justify-content:flex-end;font-size:15px;font-weight:700;color:var(--green)}
+  .itemsRtable td.itemsPriceCol::before{display:none}
+  .itemsRtable td.itemsModesCol{grid-column:1 / -1;justify-content:space-between;border-top:1px dashed var(--line);padding-top:8px;margin-top:4px}
+  .itemsRtable td.itemsStockCol{grid-column:1 / -1;padding-right:0!important;justify-content:space-between}
+  .itemsRtable td.itemsActCol{grid-column:1 / -1;border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
+  .itemsRtable td.itemsActCol::before{display:none}
+  .itemsRtable .itemsActBtns{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+  .itemsRtable .itemsActBtns .btn{width:100%;justify-content:center}
+}
 .catHead{display:flex;align-items:center;gap:8px;padding:10px 2px 8px;font-weight:700;font-size:13px;color:var(--ink);text-transform:uppercase;letter-spacing:.03em;cursor:pointer;border-bottom:1px solid var(--line);margin-bottom:2px}
 .catHead .catCount{font-weight:600;color:var(--muted);text-transform:none;letter-spacing:0;margin-left:auto}
 .catChevron{display:inline-block;width:12px}
@@ -1440,6 +1473,15 @@ function expiryBadge(itemId){
   if(!r) return '';
   const urgent=new Date(r.expiry_date)-Date.now() <= 180*86400000;
   return `<div class="cat" style="${urgent?'color:var(--amber);font-weight:600':''}">expires ${fmtExpiry(r.expiry_date)}${r.batch_count>1?` (${r.batch_count} batches)`:''} — <a href="#" onclick="viewExpiryBatches('${itemId}');return false">manage</a></div>`;
+}
+function expiringSoonBanner(){
+  const rows=(S.expiringSoon||[]).filter(r=>new Date(r.expiry_date)-Date.now() <= 180*86400000);
+  if(!rows.length) return '';
+  const first=rows[0];
+  const label=rows.length===1
+    ? `1 item expiring soon: <b>${esc(first.item_name)}</b> (expires ${fmtExpiry(first.expiry_date)})`
+    : `${rows.length} items expiring soon: <b>${esc(first.item_name)}</b> (expires ${fmtExpiry(first.expiry_date)}) + ${rows.length-1} more`;
+  return `<div class="expBanner">${icon('alert')}<span>${label}</span><button type="button" class="expAction" onclick="viewExpiryBatches('${first.item_id}')">Manage</button></div>`;
 }
 function expiringSoonCard(){
   const rows=(S.expiringSoon||[]).filter(r=>new Date(r.expiry_date)-Date.now() <= 180*86400000);
@@ -2764,11 +2806,14 @@ function vItems(v){
   const cats = ['all', ...new Set(S.items.map(i => i.category || 'General'))].sort((a,b)=>a==='all'?-1:b==='all'?1:a.localeCompare(b));
   
   v.innerHTML=`
-  <!-- Top Metrics -->
-  <div class="stats" style="margin-bottom:16px">
-    <div class="stat"><div class="label">Total Products</div><div class="value num">${S.items.length}</div><div class="sub">active in catalog</div></div>
-    <div class="stat ${lowItems.length?'warn':''}"><div class="label">Low on Stock</div><div class="value num">${lowItems.length}</div><div class="sub">require restock</div></div>
-    <div class="stat ${outItems.length?'bad':''}"><div class="label">Out of Stock</div><div class="value num">${outItems.length}</div><div class="sub">0 remaining</div></div>
+  <!-- Top Metrics + Add Product -->
+  <div class="itemsTopBar">
+    <div class="stats">
+      <div class="stat"><div class="label">Total Products</div><div class="value num">${S.items.length}</div></div>
+      <div class="stat ${lowItems.length?'warn':''}"><div class="label">Low Stock</div><div class="value num">${lowItems.length}</div></div>
+      <div class="stat ${outItems.length?'bad':''}"><div class="label">Out of Stock</div><div class="value num">${outItems.length}</div></div>
+    </div>
+    <button class="btn primary itemsTopAddBtn" onclick="go('additem')">+ Add Product</button>
   </div>
 
   ${(S.biz.parent_business_id && S.role==='admin') ? `<div class="card"><div class="hd"><h2>Copy items from main shop</h2><span class="desc">same price, cost & modes carried over — stock starts at zero here, you restock it separately</span></div><div class="bd">
@@ -2779,10 +2824,8 @@ function vItems(v){
     <div class="hd">
       <h2>Products Catalog</h2>
       <span class="desc">Tap Edit on any product to update prices or modes${isManager?' (submits to admin)':''}</span>
-      <div class="spacer"></div>
-      <button class="btn primary sm" onclick="go('additem')">+ Add Product</button>
     </div>
-    <div class="bd tight rtable">
+    <div class="bd tight rtable itemsRtable">
       <div style="padding:14px 18px 8px;display:flex;gap:8px;align-items:center">
         <div style="position:relative;flex:1">${icon('search')}<input class="posSearch" id="itemsSearch" placeholder="Search catalog by name, category or barcode…" value="${esc(itemsListQuery)}" oninput="filterItemsTable(this.value)"></div>
       </div>
@@ -2795,8 +2838,8 @@ function vItems(v){
             <th>Product</th>
             <th class="r">Pack Price</th>
             <th class="r">Selling Modes</th>
-            <th class="r">On Hand</th>
-            <th class="r" style="width:80px">Action</th>
+            <th class="r itemsStockCol">In Stock</th>
+            <th class="r" style="width:150px">Actions</th>
           </tr>
         </thead>
         <tbody id="itemsTableBody">${itemsTableRows()}</tbody>
@@ -2823,10 +2866,10 @@ function rowItem(i){
   const b=oh<=0?'out':oh<=i.low_stock_threshold?'low':'ok';
   return `<tr>
     <td class="itemname">${esc(i.name)}<div class="cat">${esc(i.category||'')}</div>${expiryBadge(i.id)}</td>
-    <td class="r num" data-label="Pack price">${money(fullPackPrice(i))}</td>
-    <td class="r" data-label="Modes">${modes.length?`<div class="modePills">${modes.map(m=>`<span class="modePill">${esc(m.name)}</span>`).join('')}</div>`:'<span class="hint">—</span>'}</td>
-    <td class="r" data-label="In stock"><span class="badge wrap ${b}">${stockShort(i)}</span></td>
-    <td class="r"><button class="btn ghost sm" onclick='editItem("${i.id}")'>Edit</button></td>
+    <td class="r num itemsPriceCol" data-label="Pack price">${money(fullPackPrice(i))}</td>
+    <td class="r itemsModesCol" data-label="Modes">${modes.length?`<div class="modePills">${modes.map(m=>`<span class="modePill">${esc(m.name)}</span>`).join('')}</div>`:'<span class="hint">—</span>'}</td>
+    <td class="r itemsStockCol" data-label="In stock"><span class="badge wrap ${b}">${stockShort(i)}</span></td>
+    <td class="r itemsActCol" data-label="Actions"><div class="itemsActBtns"><button class="btn ghost sm" onclick='editItem("${i.id}")'>Edit</button><button class="btn ghost sm" onclick='quickRestock("${i.id}")'>Restock</button></div></td>
   </tr>`;
 }
 // same collapsible-category treatment as the Sell page's product grid —
@@ -6305,7 +6348,7 @@ function vSell(v){
   ensureSaleTabs();
   const cats = ['all', ...new Set(S.items.map(i => i.category || 'General'))].sort((a,b)=>a==='all'?-1:b==='all'?1:a.localeCompare(b));
   v.innerHTML=`
-  ${expiringSoonCard()}
+  ${expiringSoonBanner()}
   <div class="pos">
     <div>
       <div class="searchWrap" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
@@ -6341,7 +6384,7 @@ function vSell(v){
       <div class="cfoot">
         <div class="total"><span class="lbl">Total to Pay</span><span class="amt num" id="cartTotal">${money(cartTotal())}</span></div>
         <div class="ccount" id="cartCount">${cartCount()} item(s) in this sale</div>
-        <button class="btn primary" style="width:100%;font-size:16px;padding:14px" id="checkoutBtn" onclick="checkout()" ${S.cart.length?'':'disabled'}>Complete Sale →</button>
+        <button class="btn primary" style="width:100%;font-size:16px;padding:14px" id="checkoutBtn" onclick="checkout()" ${S.cart.length?'':'disabled'}>Complete Sale — ${money(cartTotal())}</button>
       </div>
     </div>
   </div>
@@ -6494,6 +6537,10 @@ function productCard(i,showCat){
       <div class="pprice num">${money(fullPackPrice(i))}</div>
     </div>
     ${!expanded && modes.length ? `<div class="modeTag">+${modes.length} mode${modes.length===1?'':'s'} available</div>` : ''}
+    ${!out?`<div class="deskModes" onclick="event.stopPropagation()">
+      <button type="button" class="deskModePill" onclick='addToCart("${i.id}",-1)'>${esc(i.unit_name||'Pack')} · ${money(fullPackPrice(i))}</button>
+      ${modes.map((m,mi)=>`<button type="button" class="deskModePill" onclick='addToCart("${i.id}",${mi})'>${esc(m.name)} · ${money(m.price)}</button>`).join('')}
+    </div>`:''}
     ${expanded?`
       <div class="opts" onclick="event.stopPropagation()">
         <button class="opt" onclick='addToCart("${i.id}",-1)'>
@@ -6660,7 +6707,7 @@ function refreshCart(){
   renderCartCrateBox();
   $('#cartTotal').textContent=money(cartTotal());
   $('#cartCount').textContent=cartCount()+' item(s) in this sale';
-  $('#checkoutBtn').disabled=!S.cart.length;
+  const cbtn=$('#checkoutBtn'); if(cbtn){ cbtn.disabled=!S.cart.length; cbtn.textContent='Complete Sale — '+money(cartTotal()); }
   $('#clearBtn').style.display=S.cart.length?'':'none';
   const fab=$('#cartFab'); if(fab){ fab.classList.toggle('show',S.cart.length>0); fab.innerHTML=`${icon('cart')} ${money(cartTotal())} · ${cartCount()}`; }
   const topBadge=$('#posCartHeaderBadge'); if(topBadge){ topBadge.textContent=cartCount(); }

@@ -1110,8 +1110,8 @@ async function loadBusinesses(){
 async function switchBiz(id){
   S.biz=S.businesses.find(b=>b.id===id); S.role=S.biz._role; localStorage.setItem('lastBiz',id);
   S.cart=[]; S.payMode='cash';
-  $('#rolePill').textContent=roleLabel(S.role); $('#rolePill').className='rolepill'+(S.role==='receptionist'?' recept':S.role==='manager'?' mgr':'');
-  S.tab = (S.role==='admin'||S.role==='manager')?'dashboard':'sell';
+  $('#rolePill').textContent=roleLabel(S.role); $('#rolePill').className='rolepill'+(S.role==='receptionist'||S.role==='exit_checker'?' recept':S.role==='manager'?' mgr':'');
+  S.tab = (S.role==='admin'||S.role==='manager')?'dashboard':S.role==='exit_checker'?'exitcheck':'sell';
   buildNav(); await loadData(); render();
   subscribeRealtime();
   registerPush();
@@ -1592,7 +1592,7 @@ function waNumber(phone){
 // data model and every permission check are completely untouched by the
 // rename.
 function roleLabel(role){
-  return role==='receptionist' ? 'Sales Rep' : role==='manager' ? 'Manager' : role==='admin' ? 'Admin' : (role||'');
+  return role==='receptionist' ? 'Sales Rep' : role==='manager' ? 'Manager' : role==='admin' ? 'Admin' : role==='exit_checker' ? 'Exit Checker' : (role||'');
 }
 
 /* ---------- navigation ---------- */
@@ -1610,6 +1610,8 @@ function buildNav(){
         ['till', 'Till & Cash', 'bank'],
         ['restock', 'Restock Stock', 'box'],
         ['expenses', 'Store Expenses', 'receipt'],
+        ['blindcount', 'Daily Blind Count', 'check'],
+        ['remittance', 'Daily Remittance', 'wallet'],
         ['eod', 'End of Day', 'clock']
       ]
     },
@@ -1636,6 +1638,7 @@ function buildNav(){
       title: 'Auditing & Investigation',
       items: [
         ['txaudit', 'Transaction Audit', 'receipt'],
+        ['exitcheck', 'Exit Verification', 'shield'],
         ['audit', 'Audit Activity Log', 'shield'],
         ['approvals', 'Approvals Queue', 'check']
       ]
@@ -1668,12 +1671,14 @@ function buildNav(){
 
   let allowedKeys = [];
   if(S.role==='admin'){
-    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','eod','items','additem','reconcile','crates','customers','suppliers','reports','members','approvals','audit','settings','profile','txaudit','support'];
+    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','blindcount','remittance','eod','items','additem','reconcile','crates','customers','suppliers','reports','members','approvals','audit','exitcheck','settings','profile','txaudit','support'];
     if(!S.biz.parent_business_id) allowedKeys.push('branches');
   } else if(S.role==='manager'){
-    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','eod','items','additem','reconcile','crates','customers','suppliers','profile','txaudit','support'];
+    allowedKeys = ['dashboard','sell','agency','till','restock','expenses','blindcount','remittance','eod','items','additem','reconcile','crates','customers','suppliers','exitcheck','profile','txaudit','support'];
+  } else if(S.role==='exit_checker'){
+    allowedKeys = ['exitcheck','profile','support'];
   } else {
-    allowedKeys = ['sell','agency','crates','customers','mysales','stocklist','profile','txaudit','support'];
+    allowedKeys = ['sell','agency','blindcount','remittance','crates','customers','mysales','stocklist','profile','txaudit','support'];
   }
   if(TERMINAL_ENABLED) allowedKeys.push('terminal');
 
@@ -1966,8 +1971,9 @@ async function render(){
     // defensive: managers have no Reports tab in nav, but guard the dispatch
     // too in case S.tab is left over from a role switch
     if(S.role==='manager' && S.tab==='reports') S.tab='dashboard';
+    if(S.role==='exit_checker' && !['exitcheck','profile','support'].includes(S.tab)) S.tab='exitcheck';
     if(S.tab==='branches' && (S.role!=='admin' || S.biz.parent_business_id)) S.tab='dashboard';
-    const map={dashboard:vDashboard,additem:vAddItem,items:vItems,restock:vRestock,customers:vCustomers,suppliers:vSuppliers,reconcile:vReconcile,crates:vCrates,till:vTill,agency:vAgency,reports:vReports,expenses:vExpenses,members:vMembers,settings:vSettings,audit:vAudit,sell:vSell,mysales:vMySales,stocklist:vStockList,terminal:vTerminal,approvals:vApprovals,branches:vBranches,eod:vEndOfDay,txaudit:vTxAudit,support:vSupport,profile:vProfile};
+    const map={dashboard:vDashboard,additem:vAddItem,items:vItems,restock:vRestock,customers:vCustomers,suppliers:vSuppliers,reconcile:vReconcile,crates:vCrates,till:vTill,agency:vAgency,reports:vReports,expenses:vExpenses,blindcount:vBlindCount,remittance:vRemittance,exitcheck:vExitCheck,members:vMembers,settings:vSettings,audit:vAudit,sell:vSell,mysales:vMySales,stocklist:vStockList,terminal:vTerminal,approvals:vApprovals,branches:vBranches,eod:vEndOfDay,txaudit:vTxAudit,support:vSupport,profile:vProfile};
     const fn = map[S.tab]||vDashboard;
     await fn(v);
     // every view function fully replaces v.innerHTML, which would wipe a
@@ -2445,6 +2451,7 @@ async function vDashboard(v){
       </div>
     ` : ''}
 
+    <div id="dashAuditFlags"></div>
     ${expiringSoonCard()}
 
     <!-- Interactive Analytics & Performance Hub (Segmented Tabs) -->
@@ -2561,6 +2568,7 @@ async function vDashboard(v){
       </div>
     </div>
   `;
+  if(!S._isSandbox && (S.role==='admin'||S.role==='manager')) loadAuditFlagsCard('dashAuditFlags');
 }
 
 
@@ -3641,6 +3649,20 @@ function vReconcile(v){
 
   <div class="card">
     <div class="hd">
+      <h2>Variance Value &amp; Remittance Check</h2>
+      <span class="desc">Compare stock shrinkage value against approved cash &amp; transfer remittances</span>
+    </div>
+    <div class="bd">
+      <div class="frow" style="margin-bottom:12px">
+        <div class="field"><label>From Date</label><input id="recVarFrom" type="date" value="${monthStart()}" onchange="loadReconVarianceSummary()"></div>
+        <div class="field"><label>To Date</label><input id="recVarTo" type="date" value="${today()}" onchange="loadReconVarianceSummary()"></div>
+      </div>
+      <div id="recVarSummary"><div class="empty">Calculating variance value…</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="hd">
       <h2>Recent Audit History</h2>
       <span class="desc">Latest stock checks & shrinkage records</span>
     </div>
@@ -3648,7 +3670,7 @@ function vReconcile(v){
       <div id="recList" class="empty">Loading audit history…</div>
     </div>
   </div>`;
-  cExpected(); loadRecon();
+  cExpected(); loadRecon(); loadReconVarianceSummary();
 }
 // counting is always spelled out in real units (e.g. "9 Bags + 1 Mudu"),
 // never a bare decimal pack count — nobody in a shop reads "30.25" as
@@ -3701,6 +3723,7 @@ async function applyRecon(item_id,exp,counted,variance,note,applyCorrection,acto
   return {error:null,auditErr,detail};
 }
 async function saveRecon(){
+  const savedY=window.scrollY;
   const item_id=$('#cItem').value, exp=+$('#cExp')?.dataset.val||0, cnt=$('#cCount').value;
   if(cnt===''||isNaN(+cnt)) return toast('Enter the counted amount',true);
   const counted=cCountBase(), variance=counted-exp, note=$('#cNote').value.trim(), apply=$('#cApply').checked;
@@ -3708,21 +3731,76 @@ async function saveRecon(){
     if(apply) S.stock[item_id] = counted;
     checkSandboxTask('reconcile', { item_id, variance });
     toast(variance < 0 ? `Audit recorded: shrinkage of ${Math.abs(variance)}` : 'Audit count recorded in sandbox');
-    render();
+    cExpected(); $('#cCount').value=''; $('#cNote').value=''; cVar();
+    window.scrollTo(0, savedY);
     return;
   }
   if(needsApproval('reconcile')){
     const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
       action_type:'reconcile',item_id,payload:{item_id,exp,counted,variance,note,apply}});
     if(error) return err(error);
-    toast('Sent for approval'); render();
+    toast('Sent for approval');
+    $('#cCount').value=''; $('#cNote').value=''; cVar();
+    window.scrollTo(0, savedY);
     return;
   }
   const {error,auditErr}=await applyRecon(item_id,exp,counted,variance,note,apply,S.user.id);
   if(error) return err(error);
   if(auditErr) toast('Recorded, but audit log entry failed: '+auditErr.message,true);
   else toast(variance<0?`Recorded, shrinkage of ${Math.abs(variance)}`:'Count recorded');
-  await loadData(); render();
+  await loadData();
+  if($('#cItem')){
+    $('#cItem').value=item_id;
+    cExpected();
+    $('#cCount').value=''; $('#cNote').value=''; cVar();
+    await Promise.all([loadRecon(), loadReconVarianceSummary()]);
+    window.scrollTo(0, savedY);
+  }
+}
+async function loadReconVarianceSummary(){
+  const box=$('#recVarSummary'); if(!box) return;
+  const from=$('#recVarFrom')?.value||monthStart(), to=$('#recVarTo')?.value||today();
+  const bid=S.biz.id;
+  const [recRes,remRes,salRes,ctxRes,posRes,tcRes,expRes,supRes]=await Promise.all([
+    sb.from('reconciliations').select('item_id,variance,entry_date').eq('business_id',bid).gte('entry_date',from).lte('entry_date',to),
+    sb.from('daily_remittances').select('cash_remitted,transfer_remitted').eq('business_id',bid).eq('status','approved').gte('entry_date',from).lte('entry_date',to),
+    sb.from('sales').select('quantity,unit_price,payment_method').eq('business_id',bid).gte('entry_date',from).lte('entry_date',to),
+    sb.from('customer_transactions').select('amount,type').eq('business_id',bid).eq('type','payment').gte('created_at',from).lt('created_at',nextDay(to)),
+    sb.from('pos_transactions').select('charge').eq('business_id',bid).gte('created_at',from).lt('created_at',nextDay(to)),
+    sb.from('till_clearings').select('amount').eq('business_id',bid).gte('created_at',from).lt('created_at',nextDay(to)),
+    sb.from('expenditures').select('amount').eq('business_id',bid).eq('status','approved').gte('entry_date',from).lte('entry_date',to),
+    sb.from('supplier_transactions').select('amount').eq('business_id',bid).eq('type','payment').gte('created_at',from).lt('created_at',nextDay(to))
+  ]);
+  if(recRes.error){ box.innerHTML=`<div class="empty">${esc(recRes.error.message)}</div>`; return; }
+  const costOf=id=>Number((S.items.find(i=>i.id===id)||{}).cost_price||0);
+  let plusVal=0, minusVal=0;
+  (recRes.data||[]).forEach(r=>{
+    const v=Number(r.variance||0), val=Math.abs(v)*costOf(r.item_id);
+    if(v>0) plusVal+=val; else if(v<0) minusVal+=val;
+  });
+  const netVal=plusVal-minusVal;
+  const approvedRemitted=(remRes.data||[]).reduce((a,r)=>a+Number(r.cash_remitted||0)+Number(r.transfer_remitted||0),0);
+  const salesCT=(salRes.data||[]).filter(s=>(s.payment_method||'cash')==='cash'||s.payment_method==='transfer').reduce((a,s)=>a+Number(s.quantity)*Number(s.unit_price),0);
+  const debtPay=(ctxRes.data||[]).reduce((a,c)=>a+Number(c.amount||0),0);
+  const posFees=(posRes.data||[]).reduce((a,p)=>a+Number(p.charge||0),0);
+  const clearings=(tcRes.data||[]).reduce((a,t)=>a+Number(t.amount||0),0);
+  const exps=(expRes.data||[]).reduce((a,e)=>a+Number(e.amount||0),0);
+  const supPay=(supRes.data||[]).reduce((a,s)=>a+Number(s.amount||0),0);
+  const appRecorded=salesCT+debtPay+posFees-clearings-exps-supPay;
+  const extraRemitted=Math.max(0, approvedRemitted-appRecorded);
+  const trueGap=Math.max(0, minusVal-extraRemitted);
+  box.innerHTML=`
+  <div class="stats" style="margin-bottom:12px">
+    <div class="stat good"><div class="label">Plus Variance Value (+)</div><div class="value num">+${money(plusVal)}</div></div>
+    <div class="stat bad"><div class="label">Minus Variance Value (−)</div><div class="value num">-${money(minusVal)}</div></div>
+    <div class="stat ${netVal>=0?'good':'bad'}"><div class="label">Net Variance Value</div><div class="value num">${netVal>=0?'+':'-'}${money(Math.abs(netVal))}</div></div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="label">Approved Remitted Total</div><div class="value num">${money(approvedRemitted)}</div></div>
+    <div class="stat"><div class="label">App-Recorded Cash + Transfer</div><div class="value num">${money(appRecorded)}</div></div>
+    <div class="stat good"><div class="label">Extra Remitted</div><div class="value num">${money(extraRemitted)}</div></div>
+    <div class="stat ${trueGap>0?'bad':'good'}"><div class="label">True Unexplained Gap</div><div class="value num">${money(trueGap)}</div><div class="sub">${trueGap>0?'Unrecovered stock loss':'Extra remittance covers losses'}</div></div>
+  </div>`;
 }
 async function loadRecon(){
   const {data,error}=await sb.from('reconciliations').select('*').eq('business_id',S.biz.id).order('created_at',{ascending:false}).limit(25);
@@ -4922,6 +5000,378 @@ async function rejectExpenditure(id){
 }
 
 /* ============================================================
+   EXIT CHECKER — verify receipts at exit against bags
+   ============================================================ */
+async function vExitCheck(v){
+  v.innerHTML=`
+  <div class="pageHero">
+    <div>
+      <div class="phTitle">${icon('shield','lg')} Exit Receipt Verification</div>
+      <div class="phSubtitle">Match customer bags against paid receipts at the exit and flag any discrepancies.</div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="hd"><h2>Lookup Receipts</h2><span class="desc">Search by customer, item, amount, or time</span></div>
+    <div class="bd">
+      <div class="frow">
+        <div class="field"><label>Date</label><input id="ecDate" type="date" value="${today()}" onchange="loadExitCheckList()"></div>
+        <div class="field" style="flex:2"><label>Search</label><input id="ecSearch" placeholder="Customer name, item, amount, or HH:MM…" oninput="filterExitCheckList()"></div>
+      </div>
+      <div id="ecList" class="empty">Loading receipts…</div>
+    </div>
+  </div>`;
+  loadExitCheckList();
+}
+async function loadExitCheckList(){
+  const d=$('#ecDate')?.value||today();
+  const box=$('#ecList'); if(!box) return;
+  box.innerHTML='<div class="empty">Loading receipts…</div>';
+  const [sRes,aRes]=await Promise.all([
+    sb.from('sales').select('*').eq('business_id',S.biz.id).eq('entry_date',d).order('created_at',{ascending:false}),
+    sb.from('audit_log').select('action,detail,created_at').eq('business_id',S.biz.id).in('action',['exit_verified','exit_mismatch']).gte('created_at',d).lt('created_at',nextDay(d))
+  ]);
+  if(sRes.error) return err(sRes.error);
+  const custName=id=>{ const c=S.customers.find(x=>x.id===id); return c?c.name:'Walk-in'; };
+  const itemName=id=>{ const i=S.items.find(x=>x.id===id); return i?i.name:'(Item)'; };
+  const orders={};
+  (sRes.data||[]).forEach(s=>{
+    const key=`${s.created_at.slice(0,19)}_${s.created_by}_${s.customer_id||'walkin'}`;
+    if(!orders[key]){
+      orders[key]={key, created_at:s.created_at, cust:custName(s.customer_id), method:s.payment_method||'cash', total:0, items:[]};
+    }
+    const line=Number(s.quantity)*Number(s.unit_price);
+    orders[key].total+=line;
+    orders[key].items.push(`${s.quantity}× ${itemName(s.item_id)}${s.sold_as?' ('+s.sold_as+')':''}`);
+  });
+  const statusMap={};
+  (aRes.data||[]).forEach(l=>{
+    const m=String(l.detail||'').match(/\[ref:([^\]]+)\]/);
+    if(m) statusMap[m[1]]=l.action;
+  });
+  S._ecOrders=Object.values(orders).map(o=>({...o, status:statusMap[o.key]||null}));
+  filterExitCheckList();
+}
+function filterExitCheckList(){
+  const box=$('#ecList'); if(!box) return;
+  const q=($('#ecSearch')?.value||'').trim().toLowerCase();
+  const list=(S._ecOrders||[]).filter(o=>{
+    if(!q) return true;
+    const t=o.created_at.slice(11,16);
+    return o.cust.toLowerCase().includes(q)||String(o.total).includes(q)||t.includes(q)||o.items.some(x=>x.toLowerCase().includes(q));
+  });
+  if(!list.length){ box.innerHTML='<div class="empty">No receipts found for this date.</div>'; return; }
+  box.innerHTML=list.map(o=>{
+    const time=o.created_at.slice(11,16);
+    const badge=o.status==='exit_verified'?'<span class="badge ok">Verified</span>':o.status==='exit_mismatch'?'<span class="badge neg">Mismatch Flagged</span>':'';
+    const summary=`${o.cust} · ${money(o.total)} · ${time}`;
+    return `<div style="padding:12px 14px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px;background:#fff">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <b>${esc(o.cust)}</b>
+        <span class="badge zero">${time} · ${esc(o.method.toUpperCase())}</span>
+        ${badge}
+        <span class="spacer"></span>
+        <b class="num" style="color:var(--green-d)">${money(o.total)}</b>
+      </div>
+      <div class="hint" style="margin-bottom:10px">${o.items.map(x=>esc(x)).join(' · ')}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary sm" onclick='logExitCheck("${esc(o.key)}","exit_verified","${esc(summary).replace(/"/g,'&quot;')}")'>${icon('check')} Verify Exit</button>
+        <button class="btn danger sm" onclick='logExitCheck("${esc(o.key)}","exit_mismatch","${esc(summary).replace(/"/g,'&quot;')}")'>${icon('alert')} Flag Mismatch</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+async function logExitCheck(key,action,summary){
+  let note='';
+  if(action==='exit_mismatch'){
+    const typed=prompt('Describe the mismatch (e.g. extra item in bag, wrong quantity):');
+    if(typed===null) return;
+    note=typed.trim();
+  }
+  const detail=`${summary}${note?' — '+note:''} [ref:${key}]`;
+  const {error}=await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action,detail});
+  if(error) return err(error);
+  toast(action==='exit_verified'?'Exit verified':'Mismatch flagged to audit log');
+  loadExitCheckList();
+}
+
+/* ============================================================
+   DAILY BLIND COUNT & CASH/TRANSFER MISMATCH CHECK
+   ============================================================ */
+function pickBlindItems(){
+  const exCat=S.biz.blind_count_excluded_category||null;
+  const pool=S.items.filter(i=>!exCat || (i.category||'General')!==exCat);
+  const count=Math.min(pool.length, Math.max(1, Number(S.biz.blind_count_item_count||5)));
+  const shuffled=pool.slice().sort(()=>Math.random()-0.5);
+  S._blindSample=shuffled.slice(0,count).map(i=>i.id);
+}
+function vBlindCount(v){
+  if(!S.biz.blind_count_enabled && S.role!=='admin'){
+    v.innerHTML=`<div class="card"><div class="hd"><h2>Daily Blind Count</h2></div><div class="bd"><div class="empty">Daily Blind Count is currently disabled. An admin can enable it in Settings.</div></div></div>`;
+    return;
+  }
+  if(!S._blindSample || !S._blindSample.length) pickBlindItems();
+  const sampleItems=(S._blindSample||[]).map(id=>S.items.find(i=>i.id===id)).filter(Boolean);
+  v.innerHTML=`
+  <div class="pageHero">
+    <div>
+      <div class="phTitle">${icon('check','lg')} Daily Blind Count</div>
+      <div class="phSubtitle">Enter physical shelf counts without viewing system balances, and verify daily cash &amp; transfer totals.</div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="hd">
+      <h2>1. Physical Shelf Spot-Check</h2>
+      <span class="desc">Expected quantities are hidden during counting</span>
+      <div class="spacer"></div>
+      <button class="btn ghost sm" onclick="pickBlindItems();vBlindCount($('#view'))">${icon('refresh')} New Sample</button>
+    </div>
+    <div class="bd">
+      <div class="frow">
+        <div class="field"><label>Shift</label>
+          <select id="bcShift"><option value="opening">Opening Count</option><option value="closing">Closing Count</option></select>
+        </div>
+        <div class="field"><label>Date</label><input id="bcDate" type="date" value="${today()}"></div>
+      </div>
+      ${sampleItems.length?`<div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px">
+        ${sampleItems.map(i=>`<div style="padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#FCFAF5;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="flex:1;min-width:160px"><b>${esc(i.name)}</b><div class="cat">${esc(i.category||'General')} · counted in ${esc(pluralize(i.unit_name||'Pack',2))}</div></div>
+          <div class="field" style="margin:0;width:140px"><input id="bcQty-${i.id}" type="number" min="0" step="any" placeholder="Count"></div>
+        </div>`).join('')}
+      </div>
+      <button class="btn primary" id="bcSaveBtn" onclick="saveBlindCount()">Submit Blind Count</button>`:'<div class="empty">No eligible items to count (check your excluded category in Settings).</div>'}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="hd"><h2>2. Daily Cash &amp; Transfer Till Check</h2><span class="desc">Compare actual counted cash &amp; transfer against expected till totals; flags mismatches automatically</span></div>
+    <div class="bd">
+      <div class="frow">
+        <div class="field"><label>Date</label><input id="dfDate" type="date" value="${today()}"></div>
+        <div class="field"><label>Actual Cash Counted (₦)</label><input id="dfCash" type="number" min="0" step="1" placeholder="0"></div>
+        <div class="field"><label>Actual Transfer Received (₦)</label><input id="dfTransfer" type="number" min="0" step="1" placeholder="0"></div>
+      </div>
+      <div class="field"><label>Note (optional)</label><input id="dfNote" placeholder="e.g. Closing till check"></div>
+      <button class="btn primary" id="dfCheckBtn" onclick="runDailyTillFlagCheck()">Verify &amp; Flag Mismatches</button>
+    </div>
+  </div>`;
+}
+async function saveBlindCount(){
+  const btn=$('#bcSaveBtn'); if(btn?.disabled) return;
+  const shift_type=$('#bcShift')?.value||'opening';
+  const entry_date=$('#bcDate')?.value||today();
+  const sampleIds=S._blindSample||[];
+  const rows=[];
+  for(const id of sampleIds){
+    const inp=$('#bcQty-'+id); if(!inp) continue;
+    if(inp.value===''||isNaN(+inp.value)) return toast('Enter a physical count for every listed item',true);
+    const counted_qty=Number(inp.value);
+    const expected_qty=Number(onHand(id));
+    rows.push({
+      business_id:S.biz.id, shift_type, entry_date, item_id:id,
+      counted_qty, expected_qty, variance:counted_qty-expected_qty,
+      counted_by:S.user.id
+    });
+  }
+  if(!rows.length) return;
+  if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
+  try{
+    const {error}=await sb.from('blind_counts').insert(rows);
+    if(error) return err(error);
+    const mismatches=rows.filter(r=>Math.abs(r.variance)>1e-6).length;
+    await sb.from('audit_log').insert({
+      business_id:S.biz.id, user_id:S.user.id, action:'blind_count_recorded',
+      detail:`${shift_type} blind count on ${entry_date}: ${rows.length} item(s) counted (${mismatches} variance${mismatches===1?'':'s'})`
+    });
+    toast(`Blind count saved (${rows.length} items)`);
+    S._blindSample=null;
+    vBlindCount($('#view'));
+  }finally{
+    if(btn&&document.body.contains(btn)){ btn.disabled=false; btn.textContent='Submit Blind Count'; }
+  }
+}
+async function runDailyTillFlagCheck(){
+  const btn=$('#dfCheckBtn'); if(btn?.disabled) return;
+  const entry_date=$('#dfDate')?.value||today();
+  const actualCash=+$('#dfCash')?.value||0;
+  const actualTransfer=+$('#dfTransfer')?.value||0;
+  const note=($('#dfNote')?.value||'').trim()||null;
+  if(btn){ btn.disabled=true; btn.textContent='Checking…'; }
+  try{
+    const [tsRes,sRes,cRes,memRes]=await Promise.all([
+      sb.rpc('till_summary',{b:S.biz.id}),
+      sb.from('sales').select('created_by').eq('business_id',S.biz.id).eq('entry_date',entry_date),
+      sb.from('customer_transactions').select('created_by').eq('business_id',S.biz.id).gte('created_at',entry_date).lt('created_at',nextDay(entry_date)),
+      sb.rpc('list_members',{b:S.biz.id})
+    ]);
+    if(tsRes.error) return err(tsRes.error);
+    const ts=(tsRes.data&&tsRes.data[0])||{cash_balance:0,transfer_balance:0};
+    const expCash=Number(ts.cash_balance||0), expTransfer=Number(ts.transfer_balance||0);
+    const staffSet=new Set();
+    (sRes.data||[]).forEach(r=>{ if(r.created_by) staffSet.add(r.created_by); });
+    (cRes.data||[]).forEach(r=>{ if(r.created_by) staffSet.add(r.created_by); });
+    const staff_ids=[...staffSet];
+    const memMap={}; (memRes.data||[]).forEach(m=>memMap[m.user_id]=m.full_name||'Staff');
+    const staffNames=staff_ids.length?staff_ids.map(id=>memMap[id]||'Staff').join(', '):'None recorded';
+
+    const flags=[];
+    if(Math.abs(actualCash-expCash)>0.01){
+      flags.push({business_id:S.biz.id, entry_date, flag_type:'cash_mismatch', expected_amount:expCash, actual_amount:actualCash, difference:actualCash-expCash, staff_ids, note, created_by:S.user.id});
+    }
+    if(Math.abs(actualTransfer-expTransfer)>0.01){
+      flags.push({business_id:S.biz.id, entry_date, flag_type:'transfer_mismatch', expected_amount:expTransfer, actual_amount:actualTransfer, difference:actualTransfer-expTransfer, staff_ids, note, created_by:S.user.id});
+    }
+    if(!flags.length){
+      toast('Cash & Transfer match expected till totals!');
+      return;
+    }
+    const {error}=await sb.from('daily_audit_flags').insert(flags);
+    if(error) return err(error);
+    const summary=flags.map(f=>`${f.flag_type==='cash_mismatch'?'Cash':'Transfer'} mismatch (expected ${money(f.expected_amount)}, actual ${money(f.actual_amount)}, diff ${money(f.difference)})`).join('; ');
+    await sb.from('audit_log').insert({
+      business_id:S.biz.id, user_id:S.user.id, action:'audit_flag_raised',
+      detail:`${entry_date}: ${summary}. Active staff: ${staffNames}${note?' — '+note:''}`
+    });
+    toast(`${flags.length} mismatch flag(s) recorded for audit`,true);
+  }finally{
+    if(btn&&document.body.contains(btn)){ btn.disabled=false; btn.textContent='Verify & Flag Mismatches'; }
+  }
+}
+async function loadAuditFlagsCard(targetId){
+  const box=document.getElementById(targetId); if(!box) return;
+  if(S.role!=='admin'&&S.role!=='manager'){ box.innerHTML=''; return; }
+  const [fRes,mRes]=await Promise.all([
+    sb.from('daily_audit_flags').select('*').eq('business_id',S.biz.id).eq('resolved',false).order('entry_date',{ascending:false}).limit(20),
+    sb.rpc('list_members',{b:S.biz.id})
+  ]);
+  if(fRes.error||!(fRes.data||[]).length){ box.innerHTML=''; return; }
+  const memMap={}; (mRes.data||[]).forEach(m=>memMap[m.user_id]=m.full_name||'Staff');
+  box.innerHTML=`<div class="card" style="border-color:var(--red);background:#FFF8F7">
+    <div class="hd"><h2 style="color:var(--red)">${icon('alert')} Unresolved Cash / Transfer Mismatches</h2><span class="desc">${fRes.data.length} open flag(s)</span></div>
+    <div class="bd tight rtable">
+      <table><thead><tr><th>Date</th><th>Type</th><th class="r">Expected</th><th class="r">Actual</th><th class="r">Diff</th><th>Staff</th><th class="r">Action</th></tr></thead>
+      <tbody>${fRes.data.map(f=>{
+        const staff=(f.staff_ids||[]).map(id=>memMap[id]||'Staff').join(', ')||'—';
+        return `<tr>
+          <td class="num hint" data-label="Date">${f.entry_date}</td>
+          <td class="itemname">${f.flag_type==='cash_mismatch'?'Cash Mismatch':'Transfer Mismatch'}${f.note?`<div class="cat">${esc(f.note)}</div>`:''}</td>
+          <td class="r num" data-label="Expected">${money(f.expected_amount)}</td>
+          <td class="r num" data-label="Actual">${money(f.actual_amount)}</td>
+          <td class="r num" data-label="Difference"><span class="badge neg">${f.difference>=0?'+':''}${money(f.difference)}</span></td>
+          <td data-label="Staff">${esc(staff)}</td>
+          <td class="r">${S.role==='admin'?`<button class="btn ghost sm" onclick="resolveAuditFlag('${f.id}','${targetId}')">Mark Resolved</button>`:'<span class="hint">Pending admin</span>'}</td>
+        </tr>`;
+      }).join('')}</tbody></table>
+    </div>
+  </div>`;
+}
+async function resolveAuditFlag(id,targetId){
+  const {error}=await sb.from('daily_audit_flags').update({resolved:true}).eq('id',id);
+  if(error) return err(error);
+  await sb.from('audit_log').insert({business_id:S.biz.id,user_id:S.user.id,action:'audit_flag_resolved',detail:`Resolved cash/transfer mismatch flag`});
+  toast('Flag marked resolved');
+  loadAuditFlagsCard(targetId);
+}
+
+/* ============================================================
+   DAILY REMITTANCE SUBMISSION & OWNER APPROVAL
+   ============================================================ */
+async function vRemittance(v){
+  const isAdmin=S.role==='admin';
+  const canReview=isAdmin||S.role==='manager';
+  v.innerHTML=`
+  <div class="pageHero">
+    <div>
+      <div class="phTitle">${icon('wallet','lg')} Daily Cash &amp; Transfer Remittance</div>
+      <div class="phSubtitle">Submit end-of-day cash and transfer totals for owner verification and approval.</div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="hd"><h2>Submit Remittance</h2><span class="desc">${isAdmin?'Recorded as approved immediately':'Submits to owner for approval'}</span></div>
+    <div class="bd">
+      <div class="frow">
+        <div class="field"><label>Date</label><input id="remDate" type="date" value="${today()}"></div>
+        <div class="field"><label>Cash Remitted (₦)</label><input id="remCash" type="number" min="0" step="1" placeholder="0"></div>
+        <div class="field"><label>Transfer Remitted (₦)</label><input id="remTransfer" type="number" min="0" step="1" placeholder="0"></div>
+      </div>
+      <div class="field"><label>Note (optional)</label><input id="remNote" placeholder="e.g. Handed over to owner / deposited"></div>
+      <button class="btn primary" id="remSubmitBtn" onclick="submitRemittance()">${isAdmin?'Save &amp; Approve Remittance':'Submit Remittance'}</button>
+    </div>
+  </div>
+  ${isAdmin?`<div class="card"><div class="hd"><h2>Pending Remittances</h2><span class="desc">Awaiting owner approval</span></div><div class="bd tight rtable"><div id="remPendingList" class="empty">Loading…</div></div></div>`:''}
+  <div class="card"><div class="hd"><h2>Remittance History</h2><span class="desc">${canReview?'Recent submissions across staff':'Your recent submissions'}</span></div><div class="bd tight rtable"><div id="remHistList" class="empty">Loading…</div></div></div>`;
+
+  let q=sb.from('daily_remittances').select('*').eq('business_id',S.biz.id).order('entry_date',{ascending:false}).order('created_at',{ascending:false}).limit(60);
+  if(!canReview) q=q.eq('submitted_by',S.user.id);
+  const [rRes,mRes]=await Promise.all([q, sb.rpc('list_members',{b:S.biz.id})]);
+  if(rRes.error) return err(rRes.error);
+  const memMap={}; (mRes.data||[]).forEach(m=>memMap[m.user_id]=m.full_name||'Staff');
+  const rows=rRes.data||[];
+  const pending=rows.filter(r=>r.status==='pending');
+  if(isAdmin && $('#remPendingList')){
+    $('#remPendingList').outerHTML=`<div id="remPendingList">${pending.length?`<table><thead><tr><th>Date</th><th>Staff</th><th class="r">Cash</th><th class="r">Transfer</th><th class="r">Total</th><th class="r">Actions</th></tr></thead><tbody>${pending.map(r=>`<tr>
+      <td class="num hint" data-label="Date">${r.entry_date}</td>
+      <td class="itemname">${esc(memMap[r.submitted_by]||'Staff')}${r.note?`<div class="cat">${esc(r.note)}</div>`:''}</td>
+      <td class="r num" data-label="Cash">${money(r.cash_remitted)}</td>
+      <td class="r num" data-label="Transfer">${money(r.transfer_remitted)}</td>
+      <td class="r num" data-label="Total"><b>${money(Number(r.cash_remitted)+Number(r.transfer_remitted))}</b></td>
+      <td class="r"><div style="display:inline-flex;gap:6px"><button class="btn primary sm" onclick="reviewRemittance('${r.id}','approved')">Approve</button><button class="btn danger sm" onclick="reviewRemittance('${r.id}','rejected')">Reject</button></div></td>
+    </tr>`).join('')}</tbody></table>`:'<div class="empty">No pending remittances.</div>'}</div>`;
+  }
+  const badgeCls={pending:'zero',approved:'ok',rejected:'neg'};
+  if($('#remHistList')){
+    $('#remHistList').outerHTML=`<div id="remHistList">${rows.length?`<table><thead><tr><th>Date</th><th>Staff</th><th class="r">Cash</th><th class="r">Transfer</th><th class="r">Total</th><th class="r">Status</th></tr></thead><tbody>${rows.map(r=>`<tr>
+      <td class="num hint" data-label="Date">${r.entry_date}</td>
+      <td class="itemname">${esc(memMap[r.submitted_by]||'Staff')}${r.note?`<div class="cat">${esc(r.note)}</div>`:''}</td>
+      <td class="r num" data-label="Cash">${money(r.cash_remitted)}</td>
+      <td class="r num" data-label="Transfer">${money(r.transfer_remitted)}</td>
+      <td class="r num" data-label="Total"><b>${money(Number(r.cash_remitted)+Number(r.transfer_remitted))}</b></td>
+      <td class="r" data-label="Status"><span class="badge ${badgeCls[r.status]||'zero'}">${esc(r.status)}</span></td>
+    </tr>`).join('')}</tbody></table>`:'<div class="empty">No remittances recorded yet.</div>'}</div>`;
+  }
+}
+async function submitRemittance(){
+  const btn=$('#remSubmitBtn'); if(btn?.disabled) return;
+  const entry_date=$('#remDate')?.value||today();
+  const cash_remitted=Math.max(0,+$('#remCash')?.value||0);
+  const transfer_remitted=Math.max(0,+$('#remTransfer')?.value||0);
+  const note=($('#remNote')?.value||'').trim()||null;
+  if(cash_remitted===0&&transfer_remitted===0) return toast('Enter cash or transfer remitted',true);
+  const isAdmin=S.role==='admin';
+  const rec={
+    business_id:S.biz.id, entry_date, cash_remitted, transfer_remitted, note,
+    status:isAdmin?'approved':'pending',
+    submitted_by:S.user.id,
+    reviewed_by:isAdmin?S.user.id:null,
+    reviewed_at:isAdmin?new Date().toISOString():null
+  };
+  if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
+  try{
+    const {error}=await sb.from('daily_remittances').insert(rec);
+    if(error) return err(error);
+    await sb.from('audit_log').insert({
+      business_id:S.biz.id, user_id:S.user.id,
+      action:isAdmin?'remittance_approved':'remittance_submitted',
+      detail:`${entry_date}: Cash ${money(cash_remitted)}, Transfer ${money(transfer_remitted)} (Total ${money(cash_remitted+transfer_remitted)})${note?' — '+note:''}`
+    });
+    toast(isAdmin?'Remittance saved & approved':'Remittance submitted for approval');
+    vRemittance($('#view'));
+  }finally{
+    if(btn&&document.body.contains(btn)){ btn.disabled=false; btn.textContent=isAdmin?'Save & Approve Remittance':'Submit Remittance'; }
+  }
+}
+async function reviewRemittance(id,status){
+  const {data:r,error}=await sb.from('daily_remittances').update({status,reviewed_by:S.user.id,reviewed_at:new Date().toISOString()}).eq('id',id).select().single();
+  if(error) return err(error);
+  await sb.from('audit_log').insert({
+    business_id:S.biz.id, user_id:S.user.id,
+    action:status==='approved'?'remittance_approved':'remittance_rejected',
+    detail:`${r.entry_date}: ${status} remittance of Cash ${money(r.cash_remitted)}, Transfer ${money(r.transfer_remitted)}`
+  });
+  toast(`Remittance ${status}`);
+  vRemittance($('#view'));
+}
+
+/* ============================================================
    ADMIN — MEMBERS / TEAM
    ============================================================ */
 async function vMembers(v){
@@ -5006,8 +5456,9 @@ async function vMembers(v){
       </td>
       <td class="r" data-label="Actions">${m.is_owner?'<span class="hint">Primary Admin</span>':`
         <div style="display:inline-flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-          ${m.role==='receptionist'?`<button class="btn ghost sm" onclick='setMemberRole("${m.user_id}","manager")'>Promote to Manager</button>`:''}
-          ${m.role==='manager'?`<button class="btn ghost sm" onclick='setMemberRole("${m.user_id}","receptionist")'>Set as Sales Rep</button>`:''}
+          ${m.role!=='manager'?`<button class="btn ghost sm" onclick='setMemberRole("${m.user_id}","manager")'>Set as Manager</button>`:''}
+          ${m.role!=='receptionist'?`<button class="btn ghost sm" onclick='setMemberRole("${m.user_id}","receptionist")'>Set as Sales Rep</button>`:''}
+          ${m.role!=='exit_checker'?`<button class="btn ghost sm" onclick='setMemberRole("${m.user_id}","exit_checker")'>Set as Exit Checker</button>`:''}
           <button class="btn danger sm" onclick='removeMember("${m.user_id}","${esc(m.full_name||'this member')}")'>Revoke Access</button>
         </div>`}
       </td>
@@ -5028,6 +5479,7 @@ async function loadJoinRequests(){
     <td><span class="rolepill">requested ${esc(roleLabel(r.requested_role))}</span></td>
     <td class="r"><div style="display:flex;flex-direction:column;gap:6px;align-items:stretch;width:fit-content;margin-left:auto">
       <button class="btn ghost sm" onclick='approveJoinRequest("${r.id}","receptionist")'>Approve as Sales Rep</button>
+      <button class="btn ghost sm" onclick='approveJoinRequest("${r.id}","exit_checker")'>Approve as Exit Checker</button>
       <button class="btn primary sm" onclick='approveJoinRequest("${r.id}","manager")'>Approve as Manager</button>
       <button class="btn danger sm" onclick='rejectJoinRequest("${r.id}")'>Reject</button>
     </div></td>
@@ -5078,6 +5530,14 @@ const AUDIT_META={
   crate_lent:              {label:'Crates lent',          cls:'neg'},
   crate_returned:          {label:'Crates returned',      cls:'pos'},
   crate_adjusted:          {label:'Crates adjusted',      cls:'gold'},
+  blind_count_recorded:    {label:'Blind count',          cls:'blue'},
+  audit_flag_raised:       {label:'Mismatch flagged',     cls:'neg'},
+  audit_flag_resolved:     {label:'Flag resolved',        cls:'pos'},
+  exit_verified:           {label:'Exit verified',        cls:'pos'},
+  exit_mismatch:           {label:'Exit mismatch',        cls:'neg'},
+  remittance_submitted:    {label:'Remittance sent',      cls:'gold'},
+  remittance_approved:     {label:'Remittance approved',  cls:'pos'},
+  remittance_rejected:     {label:'Remittance rejected',  cls:'neg'},
   change_approved:         {label:'Change approved',      cls:'pos'},
   change_rejected:         {label:'Change rejected',      cls:'neg'},
   member_removed:          {label:'Member removed',       cls:'neg'},
@@ -5496,6 +5956,8 @@ async function vAudit(v){
     </div>
   </div>
 
+  <div id="auditFlagsWrap"></div>
+
   <div class="card">
     <div class="hd" style="flex-wrap:wrap;gap:10px">
       <div>
@@ -5553,6 +6015,7 @@ async function vAudit(v){
     S._auditLogs = logs;
     S._auditMemberMap = memberMap;
     renderAuditTable();
+    if(S.role==='admin'||S.role==='manager') loadAuditFlagsCard('auditFlagsWrap');
   } catch(e) {
     console.error('Failed to render audit log:', e);
     const container = $('#auTableContainer');
@@ -7034,9 +7497,10 @@ async function vMySales(v){
     const {data,error} = await sb.from('sales').select('*').eq('business_id',S.biz.id).eq('created_by',S.user.id).order('created_at',{ascending:false});
     if(error) throw error;
     const t=today(), m=monthStart(), rev=s=>s.quantity*Number(s.unit_price);
+    const hideTotals = S.role==='receptionist' && S.biz.hide_rep_sales_totals!==false;
     const dT=(data||[]).filter(s=>s.entry_date===t), dM=(data||[]).filter(s=>s.entry_date>=m);
     const nm=id=>{const i=S.items.find(x=>x.id===id);return i?i.name:'(item)';};
-    const row=s=>`<tr><td class="num hint">${s.created_at.slice(11,16)}</td><td>${esc(nm(s.item_id))}</td><td class="num">${s.quantity}</td><td class="num">${money(rev(s))}</td><td class="num hint">${esc(s.payment_method)}</td></tr>`;
+    const row=s=>`<tr><td class="num hint">${s.created_at.slice(11,16)}</td><td>${esc(nm(s.item_id))}</td><td class="num">${s.quantity}</td><td class="num">${hideTotals?'<span class="hint">Hidden</span>':money(rev(s))}</td><td class="num hint">${esc(s.payment_method)}</td></tr>`;
     v.innerHTML=`
     <div class="pageHero">
       <div>
@@ -7044,9 +7508,10 @@ async function vMySales(v){
         <div class="phSubtitle">Transactions registered by you today and across the current calendar month.</div>
       </div>
     </div>
+    ${hideTotals?`<div class="card" style="border-color:#F2D7A6;background:#FEF6E6"><div class="bd" style="padding:12px 16px;font-size:13px;color:#8A5A12"><b>Blind remittance mode is active:</b> Sales revenue totals are hidden. Count your physical cash and transfer alerts to submit your Daily Remittance.</div></div>`:''}
     <div class="stats">
-      <div class="stat"><div class="label">Today</div><div class="value num">${money(dT.reduce((a,s)=>a+rev(s),0))}</div><div class="sub">${dT.length} sale(s)</div></div>
-      <div class="stat"><div class="label">This month</div><div class="value num">${money(dM.reduce((a,s)=>a+rev(s),0))}</div><div class="sub">${dM.length} sale(s)</div></div>
+      <div class="stat"><div class="label">Today</div><div class="value num">${hideTotals?`${dT.length} sale(s)`:money(dT.reduce((a,s)=>a+rev(s),0))}</div><div class="sub">${hideTotals?'totals hidden':`${dT.length} sale(s)`}</div></div>
+      <div class="stat"><div class="label">This month</div><div class="value num">${hideTotals?`${dM.length} sale(s)`:money(dM.reduce((a,s)=>a+rev(s),0))}</div><div class="sub">${hideTotals?'totals hidden':`${dM.length} sale(s)`}</div></div>
     </div>
     <div class="card"><div class="hd"><h2>Recent sales</h2><span class="desc">latest 50 transactions logged under your account</span></div><div class="bd tight tableWrap">
       <table class="rtable"><thead><tr><th>Time</th><th>Item</th><th class="num">Qty</th><th class="num">Total</th><th class="num hint">Paid via</th></tr></thead>
@@ -7863,11 +8328,30 @@ function vSettings(v){
       <input id="apPos" type="checkbox" ${S.approvalSettings?.pos!==false?'checked':''} style="width:auto"> POS transactions need approval</label>
     <button class="btn primary" onclick="saveApprovalSettings()">Save</button>
   </div></div>
-  <div class="card"><div class="hd"><h2>Manager dashboard visibility</h2><span class="desc">how much of the shop's numbers a manager sees</span></div><div class="bd">
+  <div class="card"><div class="hd"><h2>Staff visibility &amp; blind remittance</h2><span class="desc">control which totals managers and sales reps can see</span></div><div class="bd">
+    <label style="display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:10px">
+      <input id="setHideRepSalesTotals" type="checkbox" ${S.biz.hide_rep_sales_totals!==false?'checked':''} style="width:auto"> Hide total sales amounts from Sales Reps (blind remittance)</label>
+    <p class="hint" style="margin:-4px 0 12px">When enabled, sales reps cannot see their total sales or till sums on My Sales or Transaction History—they must count physical cash and transfer alerts when submitting end-of-day remittance.</p>
     <label style="display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:10px">
       <input id="setHideManagerTotals" type="checkbox" ${S.biz.hide_manager_totals?'checked':''} style="width:auto"> Hide shop-wide sales totals from managers</label>
-    <p class="hint" style="margin-bottom:14px">Net profit is already hidden from managers by default. Turn this on and their Dashboard will only ever show what they personally sold, not the whole shop's revenue for the day or month.</p>
+    <p class="hint" style="margin:-4px 0 14px">Net profit is already hidden from managers by default. Turn this on and their Dashboard will only ever show what they personally sold, not the whole shop's revenue for the day or month.</p>
     <button class="btn primary" onclick="saveHideManagerTotals()">Save</button>
+  </div></div>
+  <div class="card"><div class="hd"><h2>Daily Blind Count</h2><span class="desc">spot-check shelf stock at opening and closing without showing expected counts</span></div><div class="bd">
+    <label style="display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:12px">
+      <input id="setBlindCountEnabled" type="checkbox" ${S.biz.blind_count_enabled?'checked':''} style="width:auto"> Enable Daily Blind Count (Opening / Closing)</label>
+    <div class="frow">
+      <div class="field"><label>Excluded Category (optional)</label>
+        <select id="setBlindExcludedCat">
+          <option value="">None — include all categories</option>
+          ${[...new Set([...S.items.map(i=>i.category||'General'), ...(S.biz.blind_count_excluded_category?[S.biz.blind_count_excluded_category]:[])])].sort().map(c=>`<option value="${esc(c)}" ${S.biz.blind_count_excluded_category===c?'selected':''}>${esc(c)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field"><label>Number of Items per Blind Count</label>
+        <input id="setBlindItemCount" type="number" min="1" max="30" step="1" value="${S.biz.blind_count_item_count||5}">
+      </div>
+    </div>
+    <button class="btn primary" onclick="saveBlindCountSettings()">Save Blind Count Settings</button>
   </div></div>
   <div class="card"><div class="hd"><h2>Approval reminders</h2><span class="desc">nudge you again if something's still waiting</span></div><div class="bd">
     <p class="hint" style="margin-bottom:14px">If a manager's request sits unapproved, repeat the push notification at this interval until you respond to it.</p>
@@ -7909,7 +8393,7 @@ async function resetData(includeItems){
   try{
     const bid=S.biz.id;
     // delete transactional rows first (FK-safe order)
-    for(const tbl of ['sales','purchases','adjustments','reconciliations','customer_transactions','crate_movements']){
+    for(const tbl of ['sales','purchases','adjustments','reconciliations','customer_transactions','crate_movements','blind_counts','daily_audit_flags','daily_remittances']){
       const {error}=await sb.from(tbl).delete().eq('business_id',bid); if(error) throw error;
     }
     await sb.from('customers').delete().eq('business_id',bid);
@@ -7971,11 +8455,22 @@ async function saveApprovalSettings(){
 }
 async function saveHideManagerTotals(){
   const hide_manager_totals=$('#setHideManagerTotals').checked;
-  const {error}=await sb.from('businesses').update({hide_manager_totals}).eq('id',S.biz.id);
+  const hide_rep_sales_totals=$('#setHideRepSalesTotals').checked;
+  const {error}=await sb.from('businesses').update({hide_manager_totals,hide_rep_sales_totals}).eq('id',S.biz.id);
   if(error) return err(error);
-  S.biz.hide_manager_totals=hide_manager_totals;
-  const bz=S.businesses.find(b=>b.id===S.biz.id); if(bz) bz.hide_manager_totals=hide_manager_totals;
+  S.biz.hide_manager_totals=hide_manager_totals; S.biz.hide_rep_sales_totals=hide_rep_sales_totals;
+  const bz=S.businesses.find(b=>b.id===S.biz.id); if(bz){ bz.hide_manager_totals=hide_manager_totals; bz.hide_rep_sales_totals=hide_rep_sales_totals; }
   toast('Saved');
+}
+async function saveBlindCountSettings(){
+  const blind_count_enabled=!!$('#setBlindCountEnabled')?.checked;
+  const blind_count_excluded_category=$('#setBlindExcludedCat')?.value||null;
+  const blind_count_item_count=Math.min(30,Math.max(1,Math.floor(+($('#setBlindItemCount')?.value)||5)));
+  const {error}=await sb.from('businesses').update({blind_count_enabled,blind_count_excluded_category,blind_count_item_count}).eq('id',S.biz.id);
+  if(error) return err(error);
+  Object.assign(S.biz,{blind_count_enabled,blind_count_excluded_category,blind_count_item_count});
+  const bz=S.businesses.find(b=>b.id===S.biz.id); if(bz) Object.assign(bz,{blind_count_enabled,blind_count_excluded_category,blind_count_item_count});
+  toast('Blind count settings saved');
 }
 async function saveReminderSettings(){
   const hrsVal=$('#setReminderHrs').value;
@@ -8936,9 +9431,14 @@ async function runTxAudit(){
 
   const netCashFlow = cashIn - cashOut;
 
+  const hideRepTotals = S.role==='receptionist' && S.biz.hide_rep_sales_totals!==false;
+
   // Render Reconciliation Strip
   if(sumEl){
-    sumEl.innerHTML = `
+    if(hideRepTotals){
+      sumEl.innerHTML = `<div class="card" style="margin-bottom:16px;border-color:#F2D7A6;background:#FEF6E6"><div class="bd" style="padding:12px 16px;font-size:13px;color:#8A5A12"><b>Blind remittance mode:</b> Summary totals are hidden for sales reps.</div></div>`;
+    }else{
+      sumEl.innerHTML = `
     <div class="stats" style="margin-bottom:16px">
       <div class="stat good">
         <div class="label">${icon('cash')} Cash Inflow Received</div>
@@ -8961,6 +9461,7 @@ async function runTxAudit(){
         <div class="sub">verified bank deposits</div>
       </div>
     </div>`;
+    }
   }
 
   // Save for modal lookup
@@ -9006,7 +9507,7 @@ async function runTxAudit(){
         return `<tr>
           <td class="num hint" data-label="Timestamp">${fmtTime(t.created_at)}</td>
           <td data-label="Activity">${typeBadge}</td>
-          <td class="r num" style="font-weight:700;color:${amtColor}" data-label="Amount">${amtSign}${money(t.amount)}</td>
+          <td class="r num" style="font-weight:700;color:${hideRepTotals?'var(--muted)':amtColor}" data-label="Amount">${hideRepTotals?'Hidden':amtSign+money(t.amount)}</td>
           <td data-label="Channel">${methodBadge}</td>
           <td data-label="Sales Rep"><b>${esc(staff)}</b></td>
           <td data-label="Customer">${esc(cust)}</td>

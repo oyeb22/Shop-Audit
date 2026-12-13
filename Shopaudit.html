@@ -1109,10 +1109,12 @@ async function loadBusinesses(){
 }
 async function switchBiz(id){
   S.biz=S.businesses.find(b=>b.id===id); S.role=S.biz._role; localStorage.setItem('lastBiz',id);
-  S.cart=[]; S.payMode='cash';
+  S.cart=[]; S.payMode='cash'; S._openingBlindDone=false;
   $('#rolePill').textContent=roleLabel(S.role); $('#rolePill').className='rolepill'+(S.role==='receptionist'||S.role==='exit_checker'?' recept':S.role==='manager'?' mgr':'');
   S.tab = (S.role==='admin'||S.role==='manager')?'dashboard':S.role==='exit_checker'?'exitcheck':'sell';
-  buildNav(); await loadData(); render();
+  buildNav(); await loadData();
+  await checkOpeningBlindStatus();
+  render();
   subscribeRealtime();
   registerPush();
   maybeStartTour();
@@ -1976,6 +1978,7 @@ async function render(){
     const map={dashboard:vDashboard,additem:vAddItem,items:vItems,restock:vRestock,customers:vCustomers,suppliers:vSuppliers,reconcile:vReconcile,crates:vCrates,till:vTill,agency:vAgency,reports:vReports,expenses:vExpenses,blindcount:vBlindCount,remittance:vRemittance,exitcheck:vExitCheck,members:vMembers,settings:vSettings,audit:vAudit,sell:vSell,mysales:vMySales,stocklist:vStockList,terminal:vTerminal,approvals:vApprovals,branches:vBranches,eod:vEndOfDay,txaudit:vTxAudit,support:vSupport,profile:vProfile};
     const fn = map[S.tab]||vDashboard;
     await fn(v);
+    if(['items','stocklist'].includes(S.tab)) ensureBlindCountGate('opening');
     // every view function fully replaces v.innerHTML, which would wipe a
     // banner inserted before this point — only safe to add it after the
     // tab's own render has finished
@@ -5115,12 +5118,12 @@ function vBlindCount(v){
   <div class="pageHero">
     <div>
       <div class="phTitle">${icon('check','lg')} Daily Blind Count</div>
-      <div class="phSubtitle">Enter physical shelf counts without viewing system balances, and verify daily cash &amp; transfer totals.</div>
+      <div class="phSubtitle">Enter physical shelf counts without viewing system balances.</div>
     </div>
   </div>
   <div class="card">
     <div class="hd">
-      <h2>1. Physical Shelf Spot-Check</h2>
+      <h2>Physical Shelf Spot-Check</h2>
       <span class="desc">Expected quantities are hidden during counting</span>
       <div class="spacer"></div>
       <button class="btn ghost sm" onclick="pickBlindItems();vBlindCount($('#view'))">${icon('refresh')} New Sample</button>
@@ -5140,20 +5143,92 @@ function vBlindCount(v){
       </div>
       <button class="btn primary" id="bcSaveBtn" onclick="saveBlindCount()">Submit Blind Count</button>`:'<div class="empty">No eligible items to count (check your excluded category in Settings).</div>'}
     </div>
-  </div>
-
-  <div class="card">
-    <div class="hd"><h2>2. Daily Cash &amp; Transfer Till Check</h2><span class="desc">Compare actual counted cash &amp; transfer against expected till totals; flags mismatches automatically</span></div>
-    <div class="bd">
-      <div class="frow">
-        <div class="field"><label>Date</label><input id="dfDate" type="date" value="${today()}"></div>
-        <div class="field"><label>Actual Cash Counted (₦)</label><input id="dfCash" type="number" min="0" step="1" placeholder="0"></div>
-        <div class="field"><label>Actual Transfer Received (₦)</label><input id="dfTransfer" type="number" min="0" step="1" placeholder="0"></div>
-      </div>
-      <div class="field"><label>Note (optional)</label><input id="dfNote" placeholder="e.g. Closing till check"></div>
-      <button class="btn primary" id="dfCheckBtn" onclick="runDailyTillFlagCheck()">Verify &amp; Flag Mismatches</button>
-    </div>
   </div>`;
+}
+function isOpeningBlindPending(){
+  return !!(S.biz?.blind_count_enabled && S.role!=='admin' && S.role!=='exit_checker' && !S._isSandbox && !S._openingBlindDone);
+}
+async function checkOpeningBlindStatus(){
+  if(!S.biz?.blind_count_enabled || S.role==='admin' || S.role==='exit_checker' || S._isSandbox){ S._openingBlindDone=true; return true; }
+  const {data,error}=await sb.from('blind_counts').select('id').eq('business_id',S.biz.id).eq('entry_date',today()).eq('shift_type','opening').limit(1);
+  S._openingBlindDone = !!(error || (data&&data.length));
+  return S._openingBlindDone;
+}
+function ensureBlindCountGate(shiftType){
+  if(!S.biz?.blind_count_enabled || S.role==='admin' || S.role==='exit_checker' || S._isSandbox) return Promise.resolve(true);
+  if(shiftType==='opening' && S._openingBlindDone) return Promise.resolve(true);
+  if(document.getElementById('blindGateModal')) return Promise.resolve(false);
+  return (async ()=>{
+    const {data,error}=await sb.from('blind_counts').select('id').eq('business_id',S.biz.id).eq('entry_date',today()).eq('shift_type',shiftType).limit(1);
+    if(error || (data&&data.length)){
+      if(shiftType==='opening') S._openingBlindDone=true;
+      return true;
+    }
+    pickBlindItems();
+    const sampleItems=(S._blindSample||[]).map(id=>S.items.find(i=>i.id===id)).filter(Boolean);
+    if(!sampleItems.length) return true;
+    return new Promise(resolve=>{
+      window._blindGateResolve=resolve;
+      const label=shiftType==='closing'?'Closing':'Opening';
+      document.body.insertAdjacentHTML('beforeend',`<div id="blindGateModal" style="position:fixed;inset:0;z-index:250;background:rgba(23,21,15,.88);overflow-y:auto;padding:24px 16px;display:flex;align-items:flex-start;justify-content:center">
+        <div class="card" style="max-width:540px;width:100%;margin:auto;box-shadow:0 20px 50px rgba(0,0,0,.4)">
+          <div class="hd">
+            <h2>${icon('check')} Required ${label} Blind Count</h2>
+            <span class="desc">Count these ${sampleItems.length} item(s) physically before continuing</span>
+          </div>
+          <div class="bd">
+            <p class="hint" style="margin-bottom:12px">System stock numbers are locked until you submit this ${label.toLowerCase()} count.</p>
+            <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">
+              ${sampleItems.map(i=>`<div style="padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#FCFAF5;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                <div style="flex:1;min-width:160px"><b>${esc(i.name)}</b><div class="cat">${esc(i.category||'General')} · counted in ${esc(pluralize(i.unit_name||'Pack',2))}</div></div>
+                <div class="field" style="margin:0;width:130px"><input id="bcGateQty-${i.id}" type="number" min="0" step="any" placeholder="Count"></div>
+              </div>`).join('')}
+            </div>
+            <button class="btn primary" id="bcGateBtn" style="width:100%;padding:13px;font-size:15px" onclick="submitBlindGate('${shiftType}')">Submit ${label} Blind Count</button>
+          </div>
+        </div>
+      </div>`);
+    });
+  })();
+}
+async function submitBlindGate(shiftType){
+  const btn=$('#bcGateBtn'); if(btn?.disabled) return;
+  const sampleIds=S._blindSample||[];
+  const rows=[];
+  for(const id of sampleIds){
+    const inp=$('#bcGateQty-'+id); if(!inp) continue;
+    if(inp.value===''||isNaN(+inp.value)) return toast('Enter a physical count for every listed item',true);
+    const counted_qty=Number(inp.value);
+    const expected_qty=Number(onHand(id));
+    rows.push({
+      business_id:S.biz.id, shift_type:shiftType, entry_date:today(), item_id:id,
+      counted_qty, expected_qty, variance:counted_qty-expected_qty,
+      counted_by:S.user.id
+    });
+  }
+  if(!rows.length){ document.getElementById('blindGateModal')?.remove(); window._blindGateResolve?.(true); return; }
+  if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
+  try{
+    const {error}=await sb.from('blind_counts').insert(rows);
+    if(error) return err(error);
+    const mismatches=rows.filter(r=>Math.abs(r.variance)>1e-6).length;
+    await sb.from('audit_log').insert({
+      business_id:S.biz.id, user_id:S.user.id, action:'blind_count_recorded',
+      detail:`${shiftType} blind count on ${today()}: ${rows.length} item(s) counted (${mismatches} variance${mismatches===1?'':'s'})`
+    });
+    toast(`${shiftType==='closing'?'Closing':'Opening'} blind count saved`);
+    S._blindSample=null;
+    if(shiftType==='opening'){
+      S._openingBlindDone=true;
+      const bb=$('#posBlindBanner'); if(bb) bb.innerHTML='';
+      const pg=$('#prodGrid'); if(pg && S.tab==='sell') pg.innerHTML=productCards();
+    }
+    document.getElementById('blindGateModal')?.remove();
+    const res=window._blindGateResolve; window._blindGateResolve=null;
+    if(res) res(true);
+  }finally{
+    if(btn&&document.body.contains(btn)){ btn.disabled=false; btn.textContent='Submit Blind Count'; }
+  }
 }
 async function saveBlindCount(){
   const btn=$('#bcSaveBtn'); if(btn?.disabled) return;
@@ -5286,8 +5361,8 @@ async function vRemittance(v){
     </div>
   </div>
   <div class="card">
-    <div class="hd"><h2>Submit Remittance</h2><span class="desc">${isAdmin?'Recorded as approved immediately':'Submits to owner for approval'}</span></div>
-    <div class="bd">
+    <div class="hd"><h2>Submit Remittance</h2><span class="desc">${isAdmin?'Recorded as approved immediately':'Submits to owner for approval (one per day)'}</span></div>
+    <div class="bd" id="remFormBody">
       <div class="frow">
         <div class="field"><label>Date</label><input id="remDate" type="date" value="${today()}"></div>
         <div class="field"><label>Cash Remitted (₦)</label><input id="remCash" type="number" min="0" step="1" placeholder="0"></div>
@@ -5306,6 +5381,12 @@ async function vRemittance(v){
   if(rRes.error) return err(rRes.error);
   const memMap={}; (mRes.data||[]).forEach(m=>memMap[m.user_id]=m.full_name||'Staff');
   const rows=rRes.data||[];
+  const todaySub=rows.find(r=>r.entry_date===today()&&r.submitted_by===S.user.id&&r.status!=='rejected');
+  if(todaySub && $('#remFormBody')){
+    $('#remFormBody').innerHTML=`<div class="hint" style="padding:10px 12px;background:#EFF5F1;border:1px solid var(--green);border-radius:10px;color:var(--green-d)">
+      <b>Today's remittance already submitted</b> (${esc(todaySub.status)}): Cash ${money(todaySub.cash_remitted)}, Transfer ${money(todaySub.transfer_remitted)}. Only one remittance per day is allowed unless rejected.
+    </div>`;
+  }
   const pending=rows.filter(r=>r.status==='pending');
   if(isAdmin && $('#remPendingList')){
     $('#remPendingList').outerHTML=`<div id="remPendingList">${pending.length?`<table><thead><tr><th>Date</th><th>Staff</th><th class="r">Cash</th><th class="r">Transfer</th><th class="r">Total</th><th class="r">Actions</th></tr></thead><tbody>${pending.map(r=>`<tr>
@@ -5336,6 +5417,12 @@ async function submitRemittance(){
   const transfer_remitted=Math.max(0,+$('#remTransfer')?.value||0);
   const note=($('#remNote')?.value||'').trim()||null;
   if(cash_remitted===0&&transfer_remitted===0) return toast('Enter cash or transfer remitted',true);
+  const {data:existing,error:exErr}=await sb.from('daily_remittances').select('id,status').eq('business_id',S.biz.id).eq('entry_date',entry_date).eq('submitted_by',S.user.id).neq('status','rejected').limit(1);
+  if(!exErr && existing && existing.length) return toast(`You already submitted a remittance for ${entry_date} (${existing[0].status})`,true);
+  if(S.role!=='admin' && S.biz.blind_count_enabled && entry_date===today()){
+    const ok=await ensureBlindCountGate('closing');
+    if(!ok) return;
+  }
   const isAdmin=S.role==='admin';
   const rec={
     business_id:S.biz.id, entry_date, cash_remitted, transfer_remitted, note,
@@ -6812,6 +6899,7 @@ function vSell(v){
   const cats = ['all', ...new Set(S.items.map(i => i.category || 'General'))].sort((a,b)=>a==='all'?-1:b==='all'?1:a.localeCompare(b));
   v.innerHTML=`
   ${expiringSoonBanner()}
+  <div id="posBlindBanner">${isOpeningBlindPending()?`<div class="expBanner">${icon('alert')}<span><b>Opening Blind Count pending</b> — exact stock numbers are hidden until completed.</span><button type="button" class="expAction" onclick="ensureBlindCountGate('opening')">Complete Blind Count</button></div>`:''}</div>
   <div class="pos">
     <div>
       <div class="searchWrap" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
@@ -6995,7 +7083,7 @@ function productCard(i,showCat){
     <div class="pricerow">
       <div class="pbadges">
         ${showCat?`<span class="pcat">${esc(i.category||'General')}</span>`:''}
-        <span class="badge wrap ${b}" style="font-size:10px;padding:1px 6px;max-width:100%">${stockShort(i)}</span>
+        <span class="badge wrap ${b}" style="font-size:10px;padding:1px 6px;max-width:100%">${isOpeningBlindPending()?(out?'Out of stock':'In stock'):stockShort(i)}</span>
       </div>
       <div class="pprice num">${money(fullPackPrice(i))}</div>
     </div>
@@ -7757,10 +7845,36 @@ async function addCustomer(){
 }
 async function openCustomer(id){
   const c=S.customers.find(x=>x.id===id), bal=balanceOf(id), owedCr=customerOwedCrates(id);
-  const {data,error}=await sb.from('customer_transactions').select('*').eq('customer_id',id).order('created_at',{ascending:false}).limit(60);
-  if(error) return err(error);
+  const [txRes,saleRes,crateRes]=await Promise.all([
+    sb.from('customer_transactions').select('*').eq('customer_id',id).order('created_at',{ascending:false}).limit(100),
+    sb.from('sales').select('*').eq('customer_id',id).order('created_at',{ascending:false}).limit(200),
+    sb.from('crate_movements').select('*').eq('customer_id',id).order('created_at',{ascending:false}).limit(100)
+  ]);
+  if(txRes.error) return err(txRes.error);
   const fmt=t=>new Date(t).toLocaleString('en-NG',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
   const isAdmin=S.role==='admin';
+  const itemName=iid=>{ const it=S.items.find(x=>x.id===iid); return it?it.name:'(Item)'; };
+  const timeline=[];
+  // 1. Group sales into receipts
+  const receipts={};
+  (saleRes.data||[]).forEach(s=>{
+    const key=`${(s.created_at||'').slice(0,19)}_${s.payment_method||'cash'}`;
+    if(!receipts[key]) receipts[key]={kind:'sale', created_at:s.created_at, method:s.payment_method||'cash', total:0, items:[]};
+    const line=Number(s.quantity)*Number(s.unit_price);
+    receipts[key].total+=line;
+    receipts[key].items.push(`${s.quantity}× ${itemName(s.item_id)}${s.sold_as?' ('+s.sold_as+')':''}`);
+  });
+  Object.values(receipts).forEach(r=>timeline.push(r));
+  // 2. Debt credit & repayments
+  (txRes.data||[]).forEach(t=>timeline.push({kind:'ctx', created_at:t.created_at, tx:t}));
+  // 3. Crate movements (borrowed / returned)
+  (crateRes.data||[]).forEach(m=>{
+    const sh=Number(m.cust_shells_delta||0), bt=Number(m.cust_bottles_delta||0);
+    if(sh===0&&bt===0) return;
+    timeline.push({kind:'crate', created_at:m.created_at, ctName:crateTypeOf(m.crate_type_id)?.name||'Crate', sh, bt, note:m.note});
+  });
+  timeline.sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
+
   $('#view').insertAdjacentHTML('afterbegin',`<div class="card" id="custCard">
     <div class="hd"><h2>${esc(c.name)}</h2><span class="desc">${c.phone?esc(c.phone):'no phone saved'}</span><div class="spacer"></div>
       <button class="btn ghost sm" onclick="document.getElementById('custCard').remove()">Close</button></div>
@@ -7803,8 +7917,34 @@ async function openCustomer(id){
           <button class="btn primary" onclick="custTx('${id}','payment')">Record payment</button>
         </div>
       </div>
-      <div class="card" style="margin-top:6px;box-shadow:none"><div class="hd"><h2 style="font-size:15px">History</h2></div><div class="bd tight">
-        ${data.length?`<table><tbody>${data.map(t=>`<tr><td class="num hint">${fmt(t.created_at)}</td><td>${t.type==='credit'?'<span class="badge neg">credit</span>':'<span class="badge pos">payment'+(t.method?' · '+(t.method==='transfer'?'Transfer':'Cash'):'')+'</span>'} ${esc(t.note||'')}</td><td class="r num">${money(t.amount)}</td>${isAdmin?`<td class="r"><button class="btn danger sm" onclick='delCtx("${t.id}")'>${icon('x')}</button></td>`:''}</tr>`).join('')}</tbody></table>`:'<div class="empty">No transactions yet.</div>'}
+      <div class="card" style="margin-top:6px;box-shadow:none"><div class="hd"><h2 style="font-size:15px">Full History &amp; Receipts</h2><span class="desc">Purchases, debts, repayments &amp; crates</span></div><div class="bd tight">
+        ${timeline.length?`<table><tbody>${timeline.map(ev=>{
+          if(ev.kind==='sale'){
+            const isCredit=ev.method==='credit';
+            return `<tr>
+              <td class="num hint">${fmt(ev.created_at)}</td>
+              <td><span class="badge ${isCredit?'neg':'ok'}">${isCredit?'Receipt · On Debt':'Receipt · '+esc(ev.method)}</span> <div class="cat" style="margin-top:3px">${ev.items.map(x=>esc(x)).join(', ')}</div></td>
+              <td class="r num">${money(ev.total)}</td>
+              ${isAdmin?'<td></td>':''}
+            </tr>`;
+          }
+          if(ev.kind==='crate'){
+            const borrowed=ev.sh>0||ev.bt>0;
+            return `<tr>
+              <td class="num hint">${fmt(ev.created_at)}</td>
+              <td><span class="badge ${borrowed?'low':'pos'}">${borrowed?'Crates Borrowed':'Crates Returned'}</span> ${esc(ev.ctName)}${ev.note?` · <span class="hint">${esc(ev.note)}</span>`:''}</td>
+              <td class="r num">${fmtCrateCount(Math.abs(ev.sh),Math.abs(ev.bt))}</td>
+              ${isAdmin?'<td></td>':''}
+            </tr>`;
+          }
+          const t=ev.tx;
+          return `<tr>
+            <td class="num hint">${fmt(t.created_at)}</td>
+            <td>${t.type==='credit'?'<span class="badge neg">Debt Added</span>':'<span class="badge pos">Debt Paid'+(t.method?' · '+(t.method==='transfer'?'Transfer':'Cash'):'')+'</span>'} ${esc(t.note||'')}</td>
+            <td class="r num">${money(t.amount)}</td>
+            ${isAdmin?`<td class="r"><button class="btn danger sm" onclick='delCtx("${t.id}")'>${icon('x')}</button></td>`:''}
+          </tr>`;
+        }).join('')}</tbody></table>`:'<div class="empty">No transactions yet.</div>'}
       </div></div>
     </div></div>`);
   window.scrollTo({top:0,behavior:'smooth'});

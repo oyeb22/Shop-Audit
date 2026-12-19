@@ -3760,6 +3760,24 @@ async function saveRecon(){
     window.scrollTo(0, savedY);
   }
 }
+function varianceSellingValue(it, absPacks){
+  if(!it || absPacks <= 1e-9) return 0;
+  const modes = itemModes(it).slice().sort((a,b) => a.per_pack - b.per_pack);
+  const whole = Math.floor(absPacks + 1e-6);
+  let rem = absPacks - whole;
+  let total = whole * fullPackPrice(it);
+  modes.forEach(m => {
+    if(rem <= 1e-6 || !m.per_pack) return;
+    const portion = 1 / m.per_pack;
+    const count = Math.floor(rem / portion + 1e-6);
+    if(count > 0){
+      total += count * Number(m.price || 0);
+      rem -= count * portion;
+    }
+  });
+  if(rem > 1e-6) total += rem * fullPackPrice(it);
+  return Math.round(total);
+}
 async function loadReconVarianceSummary(){
   const box=$('#recVarSummary'); if(!box) return;
   const from=$('#recVarFrom')?.value||monthStart(), to=$('#recVarTo')?.value||today();
@@ -3775,13 +3793,16 @@ async function loadReconVarianceSummary(){
     sb.from('supplier_transactions').select('amount').eq('business_id',bid).eq('type','payment').gte('created_at',from).lt('created_at',nextDay(to))
   ]);
   if(recRes.error){ box.innerHTML=`<div class="empty">${esc(recRes.error.message)}</div>`; return; }
-  const costOf=id=>Number((S.items.find(i=>i.id===id)||{}).cost_price||0);
+  const itemById=id=>S.items.find(i=>i.id===id)||null;
   let plusVal=0, minusVal=0;
   (recRes.data||[]).forEach(r=>{
-    const v=Number(r.variance||0), val=Math.abs(v)*costOf(r.item_id);
-    if(v>0) plusVal+=val; else if(v<0) minusVal+=val;
+    const v=Number(r.variance||0);
+    if(Math.abs(v)<=1e-9) return;
+    const val=varianceSellingValue(itemById(r.item_id), Math.abs(v));
+    if(v>0) plusVal+=val; else minusVal+=val;
   });
   const netVal=plusVal-minusVal;
+  const netStockLoss=Math.max(0, minusVal-plusVal);
   const approvedRemitted=(remRes.data||[]).reduce((a,r)=>a+Number(r.cash_remitted||0)+Number(r.transfer_remitted||0),0);
   const salesCT=(salRes.data||[]).filter(s=>(s.payment_method||'cash')==='cash'||s.payment_method==='transfer').reduce((a,s)=>a+Number(s.quantity)*Number(s.unit_price),0);
   const debtPay=(ctxRes.data||[]).reduce((a,c)=>a+Number(c.amount||0),0);
@@ -3791,18 +3812,18 @@ async function loadReconVarianceSummary(){
   const supPay=(supRes.data||[]).reduce((a,s)=>a+Number(s.amount||0),0);
   const appRecorded=salesCT+debtPay+posFees-clearings-exps-supPay;
   const extraRemitted=Math.max(0, approvedRemitted-appRecorded);
-  const trueGap=Math.max(0, minusVal-extraRemitted);
+  const trueGap=Math.max(0, netStockLoss-extraRemitted);
   box.innerHTML=`
   <div class="stats" style="margin-bottom:12px">
-    <div class="stat good"><div class="label">Plus Variance Value (+)</div><div class="value num">+${money(plusVal)}</div></div>
-    <div class="stat bad"><div class="label">Minus Variance Value (−)</div><div class="value num">-${money(minusVal)}</div></div>
-    <div class="stat ${netVal>=0?'good':'bad'}"><div class="label">Net Variance Value</div><div class="value num">${netVal>=0?'+':'-'}${money(Math.abs(netVal))}</div></div>
+    <div class="stat good"><div class="label">Plus Variance Value (+)</div><div class="value num">+${money(plusVal)}</div><div class="sub">surplus at selling price</div></div>
+    <div class="stat bad"><div class="label">Minus Variance Value (−)</div><div class="value num">-${money(minusVal)}</div><div class="sub">shortage at selling price</div></div>
+    <div class="stat ${netVal>=0?'good':'bad'}"><div class="label">Net Variance (Plus − Minus)</div><div class="value num">${netVal>=0?'+':'-'}${money(Math.abs(netVal))}</div><div class="sub">${netStockLoss>0?`${money(netStockLoss)} net stock loss`:'No net stock loss'}</div></div>
   </div>
   <div class="stats">
     <div class="stat"><div class="label">Approved Remitted Total</div><div class="value num">${money(approvedRemitted)}</div></div>
     <div class="stat"><div class="label">App-Recorded Cash + Transfer</div><div class="value num">${money(appRecorded)}</div></div>
     <div class="stat good"><div class="label">Extra Remitted</div><div class="value num">${money(extraRemitted)}</div></div>
-    <div class="stat ${trueGap>0?'bad':'good'}"><div class="label">True Unexplained Gap</div><div class="value num">${money(trueGap)}</div><div class="sub">${trueGap>0?'Unrecovered stock loss':'Extra remittance covers losses'}</div></div>
+    <div class="stat ${trueGap>0?'bad':'good'}"><div class="label">True Unexplained Gap</div><div class="value num">${money(trueGap)}</div><div class="sub">${trueGap>0?'Net stock loss minus extra remitted':'Net loss fully covered'}</div></div>
   </div>`;
 }
 async function loadRecon(){
@@ -5644,13 +5665,13 @@ function parseAuditRecord(action, detail, staffName){
   let actionGroup = 'neutral'; // 'sale' | 'restock' | 'adjust' | 'expense' | 'pos' | 'neutral'
 
   // Determine action style group
-  if(action === 'sale_completed' || action === 'credit_added' || action === 'payment_received' || action === 'credit_payment_recorded'){
+  if(action === 'sale_completed' || action === 'credit_added' || action === 'payment_received' || action === 'credit_payment_recorded' || action === 'crate_lent' || action === 'crate_returned' || action === 'exit_verified' || action === 'exit_mismatch'){
     actionGroup = 'sale';
-  } else if(action === 'restock_added' || action === 'item_added' || action === 'change_approved'){
+  } else if(action === 'restock_added' || action === 'item_added' || action === 'change_approved' || action === 'crate_adjusted'){
     actionGroup = 'restock';
-  } else if(action === 'reconciliation_recorded' || action === 'item_updated' || action === 'item_deleted' || action === 'change_rejected'){
+  } else if(action === 'reconciliation_recorded' || action === 'item_updated' || action === 'item_deleted' || action === 'change_rejected' || action === 'blind_count_recorded'){
     actionGroup = 'adjust';
-  } else if(action === 'expenditure_added' || action === 'expenditure_approved' || action === 'expenditure_rejected' || action === 'till_cleared' || action === 'supplier_payment_recorded' || action === 'supplier_payable_added'){
+  } else if(action === 'expenditure_added' || action === 'expenditure_approved' || action === 'expenditure_rejected' || action === 'till_cleared' || action === 'supplier_payment_recorded' || action === 'supplier_payable_added' || action === 'remittance_submitted' || action === 'remittance_approved' || action === 'remittance_rejected' || action === 'audit_flag_raised' || action === 'audit_flag_resolved'){
     actionGroup = 'expense';
   } else if(action === 'pos_transaction'){
     actionGroup = 'pos';
@@ -6035,6 +6056,7 @@ function renderAuditTable(){
 }
 
 async function vAudit(v){
+  _auActiveFilter = 'all';
   v.innerHTML=`
   <div class="pageHero">
     <div>

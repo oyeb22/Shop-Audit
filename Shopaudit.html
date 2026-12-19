@@ -3795,11 +3795,21 @@ async function loadReconVarianceSummary(){
   if(recRes.error){ box.innerHTML=`<div class="empty">${esc(recRes.error.message)}</div>`; return; }
   const itemById=id=>S.items.find(i=>i.id===id)||null;
   let plusVal=0, minusVal=0;
+  const breakdownRows=[];
   (recRes.data||[]).forEach(r=>{
     const v=Number(r.variance||0);
     if(Math.abs(v)<=1e-9) return;
-    const val=varianceSellingValue(itemById(r.item_id), Math.abs(v));
+    const it=itemById(r.item_id);
+    const val=varianceSellingValue(it, Math.abs(v));
     if(v>0) plusVal+=val; else minusVal+=val;
+    const qtyLabel=it?breakdownQty(it,Math.abs(v)):fmtPacks(Math.abs(v));
+    breakdownRows.push({
+      date:r.entry_date,
+      name:it?it.name:'(deleted item)',
+      sign:v>0?'+':'-',
+      qtyLabel,
+      val
+    });
   });
   const netVal=plusVal-minusVal;
   const netStockLoss=Math.max(0, minusVal-plusVal);
@@ -3819,12 +3829,24 @@ async function loadReconVarianceSummary(){
     <div class="stat bad"><div class="label">Minus Variance Value (−)</div><div class="value num">-${money(minusVal)}</div><div class="sub">shortage at selling price</div></div>
     <div class="stat ${netVal>=0?'good':'bad'}"><div class="label">Net Variance (Plus − Minus)</div><div class="value num">${netVal>=0?'+':'-'}${money(Math.abs(netVal))}</div><div class="sub">${netStockLoss>0?`${money(netStockLoss)} net stock loss`:'No net stock loss'}</div></div>
   </div>
-  <div class="stats">
+  <div class="stats" style="margin-bottom:12px">
     <div class="stat"><div class="label">Approved Remitted Total</div><div class="value num">${money(approvedRemitted)}</div></div>
     <div class="stat"><div class="label">App-Recorded Cash + Transfer</div><div class="value num">${money(appRecorded)}</div></div>
     <div class="stat good"><div class="label">Extra Remitted</div><div class="value num">${money(extraRemitted)}</div></div>
     <div class="stat ${trueGap>0?'bad':'good'}"><div class="label">True Unexplained Gap</div><div class="value num">${money(trueGap)}</div><div class="sub">${trueGap>0?'Net stock loss minus extra remitted':'Net loss fully covered'}</div></div>
-  </div>`;
+  </div>
+  ${breakdownRows.length?`<details style="margin-top:8px">
+    <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--green-d)">View ${breakdownRows.length} item variance calculation${breakdownRows.length===1?'':'s'} in this range</summary>
+    <div class="rtable" style="margin-top:8px;border:1px solid var(--line);border-radius:10px;overflow:hidden">
+      <table><thead><tr><th>Date</th><th>Item</th><th class="r">Variance Qty</th><th class="r">Value (Selling Price)</th></tr></thead>
+      <tbody>${breakdownRows.map(b=>`<tr>
+        <td class="num hint" data-label="Date">${b.date}</td>
+        <td class="itemname">${esc(b.name)}</td>
+        <td class="r num" data-label="Variance Qty"><span class="badge ${b.sign==='+'?'pos':'neg'}">${b.sign}${esc(b.qtyLabel)}</span></td>
+        <td class="r num" data-label="Value"><b>${b.sign}${money(b.val)}</b></td>
+      </tr>`).join('')}</tbody></table>
+    </div>
+  </details>`:''}`;
 }
 async function loadRecon(){
   const {data,error}=await sb.from('reconciliations').select('*').eq('business_id',S.biz.id).order('created_at',{ascending:false}).limit(25);
@@ -6055,8 +6077,25 @@ function renderAuditTable(){
   </div>`;
 }
 
+let _auDateRange = { from: '', to: '', preset: '30d' };
+function setAuditDatePreset(preset){
+  const t = today();
+  if(preset==='today') _auDateRange={from:t,to:t,preset};
+  else if(preset==='7d'){ const d=new Date(); d.setDate(d.getDate()-6); _auDateRange={from:localIso(d),to:t,preset}; }
+  else if(preset==='30d'){ const d=new Date(); d.setDate(d.getDate()-29); _auDateRange={from:localIso(d),to:t,preset}; }
+  else _auDateRange={from:'',to:'',preset:'all'};
+  loadAuditLogs();
+}
+function applyAuditCustomDates(){
+  _auDateRange={from:$('#auFrom')?.value||'', to:$('#auTo')?.value||'', preset:'custom'};
+  loadAuditLogs();
+}
 async function vAudit(v){
   _auActiveFilter = 'all';
+  if(!_auDateRange.from && _auDateRange.preset==='30d'){
+    const d=new Date(); d.setDate(d.getDate()-29);
+    _auDateRange={from:localIso(d), to:today(), preset:'30d'};
+  }
   v.innerHTML=`
   <div class="pageHero">
     <div>
@@ -6074,9 +6113,19 @@ async function vAudit(v){
         <span class="desc">Inventory movements, shrinkage audits and store value impact, newest first</span>
       </div>
       <div class="spacer"></div>
-      <button class="btn ghost sm" onclick="vAudit($('#view'))">${icon('refresh')} Refresh Logs</button>
+      <button class="btn ghost sm" onclick="loadAuditLogs()">${icon('refresh')} Refresh Logs</button>
     </div>
     <div class="bd">
+      <div class="presetRow" id="auDatePresetRow" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <button class="presetBtn ${_auDateRange.preset==='today'?'active':''}" onclick="setAuditDatePreset('today')">Today</button>
+        <button class="presetBtn ${_auDateRange.preset==='7d'?'active':''}" onclick="setAuditDatePreset('7d')">Last 7 Days</button>
+        <button class="presetBtn ${_auDateRange.preset==='30d'?'active':''}" onclick="setAuditDatePreset('30d')">Last 30 Days</button>
+        <button class="presetBtn ${_auDateRange.preset==='all'?'active':''}" onclick="setAuditDatePreset('all')">All Time</button>
+      </div>
+      <div class="frow" style="margin-bottom:12px">
+        <div class="field"><label>From Date</label><input id="auFrom" type="date" value="${esc(_auDateRange.from)}" onchange="applyAuditCustomDates()"></div>
+        <div class="field"><label>To Date</label><input id="auTo" type="date" value="${esc(_auDateRange.to)}" onchange="applyAuditCustomDates()"></div>
+      </div>
       <div class="presetRow" id="auFilterRow" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
         <button class="presetBtn active" id="auFilt-all" onclick="filterAuditLedger('all')">All Events</button>
         <button class="presetBtn" id="auFilt-sale" onclick="filterAuditLedger('sale')">Sales & Payments</button>
@@ -6093,6 +6142,14 @@ async function vAudit(v){
       </div>
     </div>
   </div>`;
+  await loadAuditLogs();
+}
+async function loadAuditLogs(){
+  const container=$('#auTableContainer');
+  if(container) container.innerHTML='<div class="empty">Scanning audit trail & stock movements…</div>';
+  if($('#auFrom')) $('#auFrom').value=_auDateRange.from||'';
+  if($('#auTo')) $('#auTo').value=_auDateRange.to||'';
+  $$('#auDatePresetRow .presetBtn').forEach(b=>b.classList.toggle('active', b.getAttribute('onclick')?.includes(`'${_auDateRange.preset}'`)));
 
   try {
     let logs = [];
@@ -6110,7 +6167,12 @@ async function vAudit(v){
       members = [{ user_id:'sb_u1', full_name:'Marketer Trainee (You)' }];
     } else {
       const [logRes, memRes] = await Promise.all([
-        sb.from('audit_log').select('*').eq('business_id',S.biz.id).order('occurred_at',{ascending:false}).limit(200),
+        fetchAllRows(() => {
+          let q = sb.from('audit_log').select('*').eq('business_id',S.biz.id).order('created_at',{ascending:false});
+          if(_auDateRange.from) q = q.gte('created_at', _auDateRange.from);
+          if(_auDateRange.to) q = q.lt('created_at', nextDay(_auDateRange.to));
+          return q;
+        }),
         sb.rpc('list_members',{b:S.biz.id})
       ]);
       if(logRes.error) return err(logRes.error);
@@ -6127,7 +6189,6 @@ async function vAudit(v){
     if(S.role==='admin'||S.role==='manager') loadAuditFlagsCard('auditFlagsWrap');
   } catch(e) {
     console.error('Failed to render audit log:', e);
-    const container = $('#auTableContainer');
     if(container) container.innerHTML = `<div class="empty" style="color:var(--red)">Failed to load activity logs: ${esc((e&&e.message)||e)}</div>`;
   }
 }

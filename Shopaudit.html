@@ -3643,7 +3643,7 @@ function vReconcile(v){
       </div>
 
       <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:8px">
-        <button class="btn primary" onclick="saveRecon()" ${S.items.length?'':'disabled'} style="padding:11px 22px;font-size:15px">
+        <button class="btn primary" id="saveReconBtn" onclick="saveRecon()" ${S.items.length?'':'disabled'} style="padding:11px 22px;font-size:15px">
           ${icon('check')} Save Audit Count
         </button>
       </div>
@@ -3726,6 +3726,7 @@ async function applyRecon(item_id,exp,counted,variance,note,applyCorrection,acto
   return {error:null,auditErr,detail};
 }
 async function saveRecon(){
+  const btn=$('#saveReconBtn'); if(btn?.disabled) return;
   const savedY=window.scrollY;
   const item_id=$('#cItem').value, exp=+$('#cExp')?.dataset.val||0, cnt=$('#cCount').value;
   if(cnt===''||isNaN(+cnt)) return toast('Enter the counted amount',true);
@@ -3738,26 +3739,31 @@ async function saveRecon(){
     window.scrollTo(0, savedY);
     return;
   }
-  if(needsApproval('reconcile')){
-    const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
-      action_type:'reconcile',item_id,payload:{item_id,exp,counted,variance,note,apply}});
+  if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
+  try{
+    if(needsApproval('reconcile')){
+      const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
+        action_type:'reconcile',item_id,payload:{item_id,exp,counted,variance,note,apply}});
+      if(error) return err(error);
+      toast('Sent for approval');
+      $('#cCount').value=''; $('#cNote').value=''; cVar();
+      window.scrollTo(0, savedY);
+      return;
+    }
+    const {error,auditErr}=await applyRecon(item_id,exp,counted,variance,note,apply,S.user.id);
     if(error) return err(error);
-    toast('Sent for approval');
-    $('#cCount').value=''; $('#cNote').value=''; cVar();
-    window.scrollTo(0, savedY);
-    return;
-  }
-  const {error,auditErr}=await applyRecon(item_id,exp,counted,variance,note,apply,S.user.id);
-  if(error) return err(error);
-  if(auditErr) toast('Recorded, but audit log entry failed: '+auditErr.message,true);
-  else toast(variance<0?`Recorded, shrinkage of ${Math.abs(variance)}`:'Count recorded');
-  await loadData();
-  if($('#cItem')){
-    $('#cItem').value=item_id;
-    cExpected();
-    $('#cCount').value=''; $('#cNote').value=''; cVar();
-    await Promise.all([loadRecon(), loadReconVarianceSummary()]);
-    window.scrollTo(0, savedY);
+    if(auditErr) toast('Recorded, but audit log entry failed: '+auditErr.message,true);
+    else toast(variance<0?`Recorded, shrinkage of ${Math.abs(variance)}`:'Count recorded');
+    await loadData();
+    if($('#cItem')){
+      $('#cItem').value=item_id;
+      cExpected();
+      $('#cCount').value=''; $('#cNote').value=''; cVar();
+      await Promise.all([loadRecon(), loadReconVarianceSummary()]);
+      window.scrollTo(0, savedY);
+    }
+  }finally{
+    if(btn && document.body.contains(btn)){ btn.disabled=false; btn.innerHTML=`${icon('check')} Save Audit Count`; }
   }
 }
 function varianceSellingValue(it, absPacks){
@@ -3783,7 +3789,7 @@ async function loadReconVarianceSummary(){
   const from=$('#recVarFrom')?.value||monthStart(), to=$('#recVarTo')?.value||today();
   const bid=S.biz.id;
   const [recRes,remRes,salRes,ctxRes,posRes,tcRes,expRes,supRes]=await Promise.all([
-    sb.from('reconciliations').select('item_id,variance,entry_date').eq('business_id',bid).gte('entry_date',from).lte('entry_date',to),
+    sb.from('reconciliations').select('id,item_id,variance,entry_date').eq('business_id',bid).gte('entry_date',from).lte('entry_date',to),
     sb.from('daily_remittances').select('cash_remitted,transfer_remitted').eq('business_id',bid).eq('status','approved').gte('entry_date',from).lte('entry_date',to),
     sb.from('sales').select('quantity,unit_price,payment_method').eq('business_id',bid).gte('entry_date',from).lte('entry_date',to),
     sb.from('customer_transactions').select('amount,type').eq('business_id',bid).eq('type','payment').gte('created_at',from).lt('created_at',nextDay(to)),
@@ -3804,6 +3810,7 @@ async function loadReconVarianceSummary(){
     if(v>0) plusVal+=val; else minusVal+=val;
     const qtyLabel=it?breakdownQty(it,Math.abs(v)):fmtPacks(Math.abs(v));
     breakdownRows.push({
+      id:r.id,
       date:r.entry_date,
       name:it?it.name:'(deleted item)',
       sign:v>0?'+':'-',
@@ -3838,15 +3845,23 @@ async function loadReconVarianceSummary(){
   ${breakdownRows.length?`<details style="margin-top:8px">
     <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--green-d)">View ${breakdownRows.length} item variance calculation${breakdownRows.length===1?'':'s'} in this range</summary>
     <div class="rtable" style="margin-top:8px;border:1px solid var(--line);border-radius:10px;overflow:hidden">
-      <table><thead><tr><th>Date</th><th>Item</th><th class="r">Variance Qty</th><th class="r">Value (Selling Price)</th></tr></thead>
+      <table><thead><tr><th>Date</th><th>Item</th><th class="r">Variance Qty</th><th class="r">Value (Selling Price)</th>${S.role==='admin'?'<th class="r"></th>':''}</tr></thead>
       <tbody>${breakdownRows.map(b=>`<tr>
         <td class="num hint" data-label="Date">${b.date}</td>
         <td class="itemname">${esc(b.name)}</td>
         <td class="r num" data-label="Variance Qty"><span class="badge ${b.sign==='+'?'pos':'neg'}">${b.sign}${esc(b.qtyLabel)}</span></td>
         <td class="r num" data-label="Value"><b>${b.sign}${money(b.val)}</b></td>
+        ${S.role==='admin'?`<td class="r"><button class="btn danger sm" title="Remove duplicate entry" onclick="deleteReconRow('${b.id}')">${icon('x')}</button></td>`:''}
       </tr>`).join('')}</tbody></table>
     </div>
   </details>`:''}`;
+}
+async function deleteReconRow(id){
+  if(!confirm('Delete this reconciliation entry from variance calculation? (Note: if stock was adjusted, check current stock level after.)')) return;
+  const {error}=await sb.from('reconciliations').delete().eq('id',id);
+  if(error) return err(error);
+  toast('Reconciliation entry removed');
+  await Promise.all([loadRecon(), loadReconVarianceSummary()]);
 }
 async function loadRecon(){
   const {data,error}=await sb.from('reconciliations').select('*').eq('business_id',S.biz.id).order('created_at',{ascending:false}).limit(25);

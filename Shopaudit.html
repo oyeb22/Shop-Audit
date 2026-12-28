@@ -15,6 +15,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Hanken+Grotesk:wght@400;500;600;700&family=Noto+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <style>
 :root{
   --paper:#FBF8F1; --card:#FFFFFF; --ink:#17150F; --muted:#6F6A5E; --line:#E8E1D3;
@@ -914,35 +915,83 @@ function err(e){
 }
 
 /* ---------- barcode scanning ---------- */
-let scanStream=null, scanRAF=null;
-function scanBarcode(onDetect){
+let scanStream=null, scanRAF=null, scanFacingMode='environment', scanAudioCtx=null;
+function playScanBeep(ok=true){
+  try{
+    const Ctx=window.AudioContext||window.webkitAudioContext; if(!Ctx) return;
+    if(!scanAudioCtx) scanAudioCtx=new Ctx();
+    if(scanAudioCtx.state==='suspended') scanAudioCtx.resume();
+    const osc=scanAudioCtx.createOscillator(), gain=scanAudioCtx.createGain();
+    osc.type=ok?'sine':'square';
+    osc.frequency.value=ok?1280:300;
+    gain.gain.setValueAtTime(0.18,scanAudioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001,scanAudioCtx.currentTime+(ok?0.14:0.22));
+    osc.connect(gain); gain.connect(scanAudioCtx.destination);
+    osc.start(); osc.stop(scanAudioCtx.currentTime+(ok?0.14:0.22));
+  }catch{}
+}
+function scanBarcode(onDetect, opts={}){
   if(!('BarcodeDetector' in window)){ toast('Barcode scanning is not supported on this browser',true); return; }
+  const continuous=!!opts.continuous;
+  let lastCode='', lastAt=0, closed=false;
   const overlay=document.createElement('div');
   overlay.className='scanOverlay';
   overlay.innerHTML=`<video id="scanVideo" autoplay playsinline muted></video>
     <div class="scanFrame"></div>
-    <p class="scanHint">Point the camera at a barcode</p>
-    <button class="btn ghost sm scanClose" onclick="closeScan()">${icon('x')} Cancel</button>`;
+    <p class="scanHint" id="scanStatusText">${continuous?'Rush-hour scan: point at barcodes to auto-add to cart':'Point the camera at a barcode'}</p>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="btn ghost sm" type="button" id="scanFlipBtn" style="background:rgba(255,255,255,.9);color:var(--ink)">${icon('refresh')} Flip Camera</button>
+      <button class="btn ${continuous?'primary':'ghost'} sm" type="button" onclick="closeScan()">${continuous?`${icon('check')} Done`:`${icon('x')} Cancel`}</button>
+    </div>`;
   document.body.appendChild(overlay);
-  navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}).then(stream=>{
-    scanStream=stream;
-    const video=$('#scanVideo'); video.srcObject=stream;
-    const detector=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','code_39','qr_code']});
-    const loop=()=>{
-      detector.detect(video).then(codes=>{
-        if(codes.length){ const val=codes[0].rawValue; closeScan(); onDetect(val); }
-        else scanRAF=requestAnimationFrame(loop);
-      }).catch(()=>{ scanRAF=requestAnimationFrame(loop); });
-    };
-    loop();
-  }).catch(e=>{ closeScan(); toast('Could not open the camera: '+(e&&e.message||'permission denied'),true); });
+  const startStream=()=>{
+    if(scanRAF){ cancelAnimationFrame(scanRAF); scanRAF=null; }
+    if(scanStream){ scanStream.getTracks().forEach(t=>t.stop()); scanStream=null; }
+    navigator.mediaDevices.getUserMedia({video:{facingMode:scanFacingMode}}).then(stream=>{
+      if(closed){ stream.getTracks().forEach(t=>t.stop()); return; }
+      scanStream=stream;
+      const video=$('#scanVideo'); if(!video) return;
+      video.srcObject=stream;
+      const detector=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','code_39','qr_code']});
+      const loop=()=>{
+        if(closed) return;
+        detector.detect(video).then(codes=>{
+          if(closed) return;
+          if(codes.length){
+            const val=codes[0].rawValue;
+            if(!continuous){ closeScan(); onDetect(val); return; }
+            const now=Date.now();
+            if(val!==lastCode || (now-lastAt)>=1500){
+              lastCode=val; lastAt=now;
+              const res=onDetect(val);
+              const st=$('#scanStatusText');
+              if(st && res && res.label){
+                st.textContent=res.label;
+                st.style.color=res.ok?'#B7F0C8':'#FAD2CF';
+              }
+            }
+          }
+          scanRAF=requestAnimationFrame(loop);
+        }).catch(()=>{ if(!closed) scanRAF=requestAnimationFrame(loop); });
+      };
+      loop();
+    }).catch(e=>{ closeScan(); toast('Could not open the camera: '+(e&&e.message||'permission denied'),true); });
+  };
+  overlay._cleanup=()=>{ closed=true; };
+  $('#scanFlipBtn')?.addEventListener('click',()=>{
+    scanFacingMode = scanFacingMode==='environment' ? 'user' : 'environment';
+    startStream();
+  });
+  startStream();
 }
 function closeScan(){
+  const ov=document.querySelector('.scanOverlay');
+  if(ov&&ov._cleanup) ov._cleanup();
   if(scanRAF) cancelAnimationFrame(scanRAF); scanRAF=null;
   if(scanStream){ scanStream.getTracks().forEach(t=>t.stop()); scanStream=null; }
-  document.querySelector('.scanOverlay')?.remove();
+  ov?.remove();
 }
-function scanInto(fieldId){ scanBarcode(code=>{ const el=$('#'+fieldId); if(el){ el.value=code; el.dispatchEvent(new Event('input')); } }); }
+function scanInto(fieldId){ scanBarcode(code=>{ const el=$('#'+fieldId); if(el){ const cur=el.value.trim(); const list=cur?cur.split(',').map(s=>s.trim()).filter(Boolean):[]; if(!list.includes(code)) list.push(code); el.value=list.join(', '); el.dispatchEvent(new Event('input')); } }); }
 
 /* ---------- boot ---------- */
 // the native splash screen stays up (launchAutoHide:false in
@@ -958,6 +1007,15 @@ function hideSplash(){
   setTimeout(()=>window.Capacitor.Plugins.SplashScreen?.hide(),wait);
 }
 function boot(){
+  if(location.hash.startsWith('#custorder=')){
+    try{
+      const raw=location.hash.slice('#custorder='.length);
+      const data=JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(raw)))));
+      renderCustomerOrderPage(data);
+      hideSplash();
+      return;
+    }catch(e){ console.error('Invalid customer order QR:',e); }
+  }
   if(SUPABASE_URL.startsWith('PASTE_')||SUPABASE_ANON_KEY.startsWith('PASTE_')){
     $('#setupNotice').classList.remove('hidden'); hideSplash(); return;
   }
@@ -1303,6 +1361,50 @@ async function idbQueueRemove(qid){
     tx.objectStore(OFFLINE_STORE).delete(qid);
     tx.oncomplete=()=>resolve(); tx.onerror=()=>reject(tx.error);
   });
+}
+/* ---------- rush-hour snap queue (IndexedDB) ---------- */
+const RUSH_DB='tm_rush_v1', RUSH_STORE='rush_sales';
+function idbRushOpen(){
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open(RUSH_DB,1);
+    req.onupgradeneeded=()=>{ if(!req.result.objectStoreNames.contains(RUSH_STORE)) req.result.createObjectStore(RUSH_STORE,{keyPath:'rid'}); };
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+}
+async function idbRushAdd(entry){
+  const db=await idbRushOpen();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(RUSH_STORE,'readwrite');
+    tx.objectStore(RUSH_STORE).put(entry);
+    tx.oncomplete=()=>resolve(); tx.onerror=()=>reject(tx.error);
+  });
+}
+async function idbRushAll(bizId){
+  try{
+    const db=await idbRushOpen();
+    return await new Promise((resolve,reject)=>{
+      const tx=db.transaction(RUSH_STORE,'readonly');
+      const req=tx.objectStore(RUSH_STORE).getAll();
+      req.onsuccess=()=>resolve((req.result||[]).filter(r=>!bizId||r.bizId===bizId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)));
+      req.onerror=()=>reject(req.error);
+    });
+  }catch{ return []; }
+}
+async function idbRushRemove(rid){
+  const db=await idbRushOpen();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(RUSH_STORE,'readwrite');
+    tx.objectStore(RUSH_STORE).delete(rid);
+    tx.oncomplete=()=>resolve(); tx.onerror=()=>reject(tx.error);
+  });
+}
+function renderQrSvg(text, cellSize=5){
+  if(typeof qrcode!=='function') return '<div class="empty">QR generator unavailable offline.</div>';
+  const qr=qrcode(0,'M');
+  qr.addData(text);
+  qr.make();
+  return qr.createSvgTag(cellSize, 2);
 }
 // a dead connection throws before Supabase ever gets a structured response
 // back — that's the one case we queue for. Anything else (a real validation
@@ -7019,6 +7121,12 @@ function vSell(v){
         <button class="btn ghost sm" type="button" onclick="scanForSell()" style="height:46px;padding:0 14px" title="Scan barcode">${icon('barcode')} Scan</button>
         <button class="btn primary sm" type="button" id="posCartHeaderBtn" onclick="scrollToCart()" style="height:46px;padding:0 14px;display:inline-flex;align-items:center;gap:6px" title="Jump to Cart">${icon('cart')} <span class="cartBadge" id="posCartHeaderBadge" style="background:#fff;color:var(--green-d);font-size:11px;font-weight:800;padding:2px 7px;border-radius:99px">${cartCount()}</span></button>
       </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <button class="btn ghost sm" type="button" onclick="openRushSnapModal()">${icon('clock')} Rush Snap</button>
+        <button class="btn ghost sm hidden" type="button" id="rushQueueBtn" onclick="openRushQueueModal()" style="border-color:var(--amber);color:var(--amber);background:#FEF6E6"></button>
+        <button class="btn ghost sm" type="button" onclick="openStoreOrderQrModal()">${icon('barcode')} Queue QR</button>
+      </div>
+      <div id="rushActiveBanner">${renderActiveRushBanner()}</div>
       <div class="chipRow">
         ${cats.map(c=>`<button class="chip posCatChip ${posActiveCat===c?'active':''}" data-cat="${esc(c)}" onclick="setPosCat('${esc(c)}')">${c==='all'?'All Products':esc(c)}</button>`).join('')}
       </div>
@@ -7058,6 +7166,7 @@ function vSell(v){
   const cp=$('#custPhone'); if(cp) cp.value=activeTab.custPhone||'';
   renderCartCrateBox();
   setupCartFabVisibility();
+  refreshRushQueueBtn();
 }
 // the floating "jump to cart" button is pinned bottom-right the whole time
 // the cart has items in it — once you've actually scrolled down to the real
@@ -7222,14 +7331,245 @@ function productCard(i,showCat){
 function toggleCat(catEncoded){ const cat=decodeURIComponent(catEncoded); const set=collapsedCats(); if(set.has(cat)) set.delete(cat); else set.add(cat); }
 function toggleProduct(id){ expandedProductId = expandedProductId===id ? null : id; $('#prodGrid').innerHTML=productCards(); }
 function posFilter(q){ posQuery=q; $('#prodGrid').innerHTML=productCards(); }
-function matchByBarcode(code){ return S.items.filter(i=>i.barcode && i.barcode===code); }
-function selectScannedItem(code){
+function matchByBarcode(code){ return S.items.filter(i=>i.barcode && String(i.barcode).split(',').map(s=>s.trim()).includes(code)); }
+function selectScannedItem(code, autoAdd){
+  if(String(code||'').startsWith('TMORD:')){
+    try{
+      const lines=JSON.parse(code.slice(6));
+      let added=0;
+      (lines||[]).forEach(([itemId,modeIdx,qty])=>{
+        const n=Math.max(1,Math.floor(+qty||1));
+        for(let k=0;k<n;k++) addToCart(itemId, modeIdx);
+        added+=n;
+      });
+      playScanBeep(added>0);
+      closeScan();
+      toast(added?`Loaded ${added} item(s) from customer Order QR`:'No matching items found in Order QR', !added);
+      return { ok:added>0, label:`Loaded ${added} item(s) from Order QR` };
+    }catch(e){
+      playScanBeep(false);
+      return { ok:false, label:'Invalid customer Order QR' };
+    }
+  }
   const hits=matchByBarcode(code);
+  if(autoAdd){
+    if(hits.length===1){
+      const item=hits[0], before=cartCount();
+      addToCart(item.id,-1);
+      const added=cartCount()>before;
+      playScanBeep(added);
+      return { ok:added, label: added ? `Added: ${item.name} (${cartCount()} in cart · ${money(cartTotal())})` : `${item.name} is out of stock` };
+    }
+    playScanBeep(false);
+    if(hits.length>1){ closeScan(); posFilter(code); $('#posSearch').value=code; toast('Multiple items share that barcode — pick one',true); }
+    return { ok:false, label:`No product found for barcode: ${code}` };
+  }
   if(hits.length===1){ expandedProductId=hits[0].id; posQuery=''; $('#posSearch').value=''; $('#prodGrid').innerHTML=productCards(); $('#prodGrid').scrollIntoView({behavior:'smooth',block:'nearest'}); }
   else{ posFilter(code); $('#posSearch').value=code; toast(hits.length?'More than one item shares that barcode':'No item matches that barcode',true); }
 }
-function posEnter(){ const code=$('#posSearch').value.trim(); if(code) selectScannedItem(code); }
-function scanForSell(){ scanBarcode(code=>selectScannedItem(code)); }
+function posEnter(){ const code=$('#posSearch').value.trim(); if(code) selectScannedItem(code,true); }
+function scanForSell(){ scanBarcode(code=>selectScannedItem(code,true), {continuous:true}); }
+
+/* ---------- Rush Snap & Itemize Later ---------- */
+async function refreshRushQueueBtn(){
+  const btn=$('#rushQueueBtn'); if(!btn||!S.biz) return;
+  const list=await idbRushAll(S.biz.id);
+  btn.classList.toggle('hidden',!list.length);
+  if(list.length) btn.innerHTML=`${icon('alert')} Pending Rush (${list.length})`;
+}
+function renderActiveRushBanner(){
+  const r=S._activeRushEntry; if(!r) return '';
+  return `<div class="card" style="margin-bottom:10px;border-color:var(--amber);background:#FEF6E6"><div class="bd" style="padding:10px 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    ${r.photoDataUrl?`<img src="${r.photoDataUrl}" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line);cursor:pointer" onclick="window.open(this.src,'_blank')">`:''}
+    <div style="flex:1;min-width:140px">
+      <div style="font-weight:700;font-size:13px;color:#8A5A12">Itemizing Rush Sale (${esc((r.method||'cash').toUpperCase())}${r.amount?` · ${money(r.amount)}`:''})</div>
+      <div class="hint">${r.note?esc(r.note)+' · ':''}Tap the items below, then Complete Sale.</div>
+    </div>
+    <button class="btn ghost sm" type="button" onclick="cancelActiveRush()">Cancel</button>
+  </div></div>`;
+}
+function cancelActiveRush(){ S._activeRushId=null; S._activeRushEntry=null; const b=$('#rushActiveBanner'); if(b) b.innerHTML=''; }
+function compressRushImage(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>{
+      const img=new Image();
+      img.onload=()=>{
+        const maxW=480, scale=Math.min(1, maxW/img.width);
+        const c=document.createElement('canvas');
+        c.width=Math.round(img.width*scale); c.height=Math.round(img.height*scale);
+        c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+        resolve(c.toDataURL('image/jpeg',0.72));
+      };
+      img.onerror=reject;
+      img.src=reader.result;
+    };
+    reader.onerror=reject;
+    reader.readAsDataURL(file);
+  });
+}
+function openRushSnapModal(){
+  document.getElementById('rushSnapModal')?.remove();
+  window._rushPhotoData=null;
+  document.body.insertAdjacentHTML('beforeend',`<div id="rushSnapModal" style="position:fixed;inset:0;z-index:220;background:rgba(23,21,15,.72);overflow-y:auto;padding:20px 14px;display:flex;align-items:center;justify-content:center">
+    <div class="card" style="max-width:440px;width:100%;margin:auto">
+      <div class="hd"><h2>${icon('clock')} Rush Snap (3-Sec Sale)</h2><div class="spacer"></div><button class="btn ghost sm" onclick="document.getElementById('rushSnapModal').remove()">Close</button></div>
+      <div class="bd">
+        <p class="hint" style="margin-bottom:12px">Snap a quick photo of the items on the counter and collect payment. Itemize it calmly once the rush clears.</p>
+        <div class="field">
+          <label>Counter Photo (optional)</label>
+          <input id="rushPhotoInp" type="file" accept="image/*" capture="environment" onchange="onRushPhotoPicked(this)">
+          <div id="rushPhotoPrev" style="margin-top:8px"></div>
+        </div>
+        <div class="frow">
+          <div class="field"><label>Amount Collected (₦, optional)</label><input id="rushAmtInp" type="number" min="0" step="1" placeholder="0"></div>
+          <div class="field"><label>Payment</label><select id="rushMethodInp"><option value="cash">Cash</option><option value="transfer">Transfer</option><option value="credit">Credit</option></select></div>
+        </div>
+        <div class="field"><label>Note / Customer (optional)</label><input id="rushNoteInp" placeholder="e.g. Woman in blue"></div>
+        <button class="btn primary" style="width:100%;padding:12px" onclick="saveRushSnap()">Save Rush Sale</button>
+      </div>
+    </div>
+  </div>`);
+}
+async function onRushPhotoPicked(inp){
+  const f=inp.files&&inp.files[0]; if(!f) return;
+  try{
+    window._rushPhotoData=await compressRushImage(f);
+    const prev=$('#rushPhotoPrev');
+    if(prev) prev.innerHTML=`<img src="${window._rushPhotoData}" style="max-height:160px;border-radius:10px;border:1px solid var(--line)">`;
+  }catch{ toast('Could not read photo',true); }
+}
+async function saveRushSnap(){
+  const photoDataUrl=window._rushPhotoData||null;
+  const amount=+$('#rushAmtInp')?.value||0;
+  const method=$('#rushMethodInp')?.value||'cash';
+  const note=($('#rushNoteInp')?.value||'').trim()||null;
+  if(!photoDataUrl && !amount && !note) return toast('Snap a photo or enter an amount/note',true);
+  const entry={rid:'rush_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), bizId:S.biz.id, staffId:S.user.id, photoDataUrl, amount, method, note, createdAt:new Date().toISOString()};
+  await idbRushAdd(entry);
+  document.getElementById('rushSnapModal')?.remove();
+  toast('Rush sale saved — itemize when queue clears');
+  refreshRushQueueBtn();
+}
+async function openRushQueueModal(){
+  const list=await idbRushAll(S.biz.id);
+  document.getElementById('rushQueueModal')?.remove();
+  const fmt=t=>new Date(t).toLocaleTimeString('en-NG',{hour:'2-digit',minute:'2-digit'});
+  document.body.insertAdjacentHTML('beforeend',`<div id="rushQueueModal" style="position:fixed;inset:0;z-index:220;background:rgba(23,21,15,.72);overflow-y:auto;padding:20px 14px;display:flex;align-items:center;justify-content:center">
+    <div class="card" style="max-width:540px;width:100%;margin:auto">
+      <div class="hd"><h2>Pending Rush Sales (${list.length})</h2><div class="spacer"></div><button class="btn ghost sm" onclick="document.getElementById('rushQueueModal').remove()">Close</button></div>
+      <div class="bd" style="display:flex;flex-direction:column;gap:10px">
+        ${list.length?list.map(r=>`<div style="padding:10px;border:1px solid var(--line);border-radius:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+          ${r.photoDataUrl?`<img src="${r.photoDataUrl}" style="width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--line)">`:''}
+          <div style="flex:1;min-width:160px">
+            <div><b>${fmt(r.createdAt)}</b> · <span class="badge zero">${esc((r.method||'cash').toUpperCase())}</span> ${r.amount?`<b class="num">${money(r.amount)}</b>`:''}</div>
+            ${r.note?`<div class="cat">${esc(r.note)}</div>`:''}
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="btn primary sm" onclick="startItemizeRush('${r.rid}')">Itemize Now</button>
+            <button class="btn danger sm" onclick="discardRush('${r.rid}')">${icon('x')}</button>
+          </div>
+        </div>`).join(''):'<div class="empty">No pending rush sales.</div>'}
+      </div>
+    </div>
+  </div>`);
+}
+async function startItemizeRush(rid){
+  const list=await idbRushAll(S.biz.id);
+  const r=list.find(x=>x.rid===rid); if(!r) return;
+  S._activeRushId=r.rid; S._activeRushEntry=r;
+  setPayMode(r.method||'cash');
+  document.getElementById('rushQueueModal')?.remove();
+  const b=$('#rushActiveBanner'); if(b) b.innerHTML=renderActiveRushBanner();
+}
+async function discardRush(rid){
+  if(!confirm('Discard this rush sale without ringing items?')) return;
+  await idbRushRemove(rid);
+  if(S._activeRushId===rid) cancelActiveRush();
+  openRushQueueModal();
+  refreshRushQueueBtn();
+}
+
+/* ---------- Customer Self-Order QR ---------- */
+function openStoreOrderQrModal(){
+  const payload={
+    b:S.biz.name,
+    i:S.items.filter(x=>onHand(x.id)>0).slice(0,80).map(x=>[x.id, x.name, fullPackPrice(x), x.unit_name||'Pack', itemModes(x).map(m=>[m.name, m.price])])
+  };
+  const encoded=encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(payload)))));
+  const url=location.origin+location.pathname+'#custorder='+encoded;
+  document.getElementById('storeOrderQrModal')?.remove();
+  document.body.insertAdjacentHTML('beforeend',`<div id="storeOrderQrModal" style="position:fixed;inset:0;z-index:220;background:rgba(23,21,15,.72);overflow-y:auto;padding:20px 14px;display:flex;align-items:center;justify-content:center">
+    <div class="card" style="max-width:420px;width:100%;margin:auto;text-align:center">
+      <div class="hd"><h2>Customer Self-Order QR</h2><div class="spacer"></div><button class="btn ghost sm" onclick="document.getElementById('storeOrderQrModal').remove()">Close</button></div>
+      <div class="bd">
+        <p class="hint" style="margin-bottom:12px">Print or display this QR at the counter. Waiting customers scan it with their phone, pick their items, and show you one Order QR to scan into the cart.</p>
+        <div style="display:inline-block;padding:12px;background:#fff;border:1px solid var(--line);border-radius:12px;margin-bottom:12px">${renderQrSvg(url, 4)}</div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Includes ${payload.i.length} in-stock item(s)</div>
+        <button class="btn primary" onclick="window.print()">${icon('printer')} Print QR</button>
+      </div>
+    </div>
+  </div>`);
+}
+function renderCustomerOrderPage(data){
+  $('#authScreen')?.classList.add('hidden');
+  $('#app')?.classList.add('hidden');
+  const items=(data&&data.i)||[];
+  const cart={}; // key: itemId+'|'+modeIdx -> {itemId, modeIdx, name, label, price, qty}
+  let q='';
+  document.body.innerHTML=`<div class="wrap" style="max-width:640px;margin:0 auto;padding:16px">
+    <div class="card">
+      <div class="hd"><h2>${esc(data?.b||'Shop Self-Order')}</h2><span class="desc">Pick your items, then show QR to cashier</span></div>
+      <div class="bd">
+        <input id="coSearch" class="custInput" placeholder="Search items…" style="margin-bottom:12px">
+        <div id="coList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"></div>
+        <div id="coFooter" style="padding-top:12px;border-top:1px solid var(--line)"></div>
+      </div>
+    </div>
+    <div id="coQrOut"></div>
+  </div>`;
+  const draw=()=>{
+    const listEl=$('#coList'), foot=$('#coFooter');
+    const filtered=items.filter(x=>!q||x[1].toLowerCase().includes(q));
+    listEl.innerHTML=filtered.length?filtered.map(x=>{
+      const [id,name,packPrice,unit,modes]=x;
+      return `<div style="padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff">
+        <div style="font-weight:700;margin-bottom:6px">${esc(name)}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          <button type="button" class="btn ghost sm" onclick="window._coAdd('${id}',-1)">+ ${esc(unit)} (${money(packPrice)})</button>
+          ${(modes||[]).map((m,mi)=>`<button type="button" class="btn ghost sm" onclick="window._coAdd('${id}',${mi})">+ ${esc(m[0])} (${money(m[1])})</button>`).join('')}
+        </div>
+      </div>`;
+    }).join(''):'<div class="empty">No matching items.</div>';
+    const lines=Object.values(cart);
+    const total=lines.reduce((a,l)=>a+l.price*l.qty,0);
+    foot.innerHTML=lines.length?`
+      <div style="margin-bottom:10px">${lines.map(l=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;font-size:13.5px">
+        <span><b>${l.qty}×</b> ${esc(l.name)} (${esc(l.label)})</span>
+        <span>${money(l.price*l.qty)} <button class="btn ghost sm" onclick="window._coSub('${l.itemId}',${l.modeIdx})">−</button></span>
+      </div>`).join('')}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b>Total</b><b class="num" style="font-size:20px;color:var(--green-d)">${money(total)}</b></div>
+      <button class="btn primary" style="width:100%;padding:13px;font-size:15px" onclick="window._coShowQr()">Show Order QR to Cashier</button>
+    `:'<div class="hint">Tap items above to build your order.</div>';
+  };
+  window._coAdd=(id,mi)=>{
+    const x=items.find(it=>it[0]===id); if(!x) return;
+    const k=id+'|'+mi;
+    const isPack=mi===-1, label=isPack?x[3]:x[4][mi][0], price=isPack?x[2]:x[4][mi][1];
+    if(!cart[k]) cart[k]={itemId:id,modeIdx:mi,name:x[1],label,price,qty:0};
+    cart[k].qty++; draw();
+  };
+  window._coSub=(id,mi)=>{ const k=id+'|'+mi; if(cart[k]){ cart[k].qty--; if(cart[k].qty<=0) delete cart[k]; } draw(); };
+  window._coShowQr=()=>{
+    const payload='TMORD:'+JSON.stringify(Object.values(cart).map(l=>[l.itemId,l.modeIdx,l.qty]));
+    $('#coQrOut').innerHTML=`<div class="card" style="text-align:center"><div class="hd"><h2>Show This QR to the Cashier</h2></div><div class="bd">
+      <div style="display:inline-block;padding:12px;background:#fff;border:1px solid var(--line);border-radius:12px">${renderQrSvg(payload,5)}</div>
+    </div></div>`;
+    $('#coQrOut').scrollIntoView({behavior:'smooth'});
+  };
+  $('#coSearch').addEventListener('input',e=>{ q=e.target.value.trim().toLowerCase(); draw(); });
+  draw();
+}
 function setPayMode(m){
   S.payMode=m;
   const cn = $('#custNote'); if(cn) cn.style.display=(m==='credit')?'block':'none';
@@ -7423,6 +7763,7 @@ async function checkout(){
     total,custName:shownName,method:onCredit?'credit':S.payMode,lentCrates};
   try{
     await performSale(ctx,{isOfflineReplay:false,occurredAt,deviceId});
+    if(S._activeRushId){ await idbRushRemove(S._activeRushId); S._activeRushId=null; S._activeRushEntry=null; }
     S.cart=[]; S.saleCustId=null; S._crateReturn=null;
     if(S.saleTabs){ const t=S.saleTabs[S.activeSaleIdx]; t.cart=S.cart; t.custId=null; t.custName=''; t.custPhone=''; }
     toast(onCredit?`Credit sale: ${money(total)}`:`Sale complete: ${money(total)}`);
@@ -7436,6 +7777,7 @@ async function checkout(){
       // page still looks right immediately; the server gets the real,
       // authoritative numbers once this syncs.
       await idbQueueAdd({qid:genQid(),kind:'sale',ctx,occurredAt,deviceId});
+      if(S._activeRushId){ await idbRushRemove(S._activeRushId); S._activeRushId=null; S._activeRushEntry=null; }
       ctx.cart.forEach(l=>{ S.stock[l.itemId]=Math.max(0,(Number(S.stock[l.itemId])||0)-l.baseUnits*l.qty); });
       if(onCredit && custId) S.balances[custId]=(Number(S.balances[custId])||0)+total;
       S.cart=[]; S.saleCustId=null; S._crateReturn=null;

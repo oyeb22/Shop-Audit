@@ -1109,7 +1109,7 @@ async function loadBusinesses(){
 }
 async function switchBiz(id){
   S.biz=S.businesses.find(b=>b.id===id); S.role=S.biz._role; localStorage.setItem('lastBiz',id);
-  S.cart=[]; S.payMode='cash'; S._openingBlindDone=false;
+  S.cart=[]; S.payMode='cash'; S.saleTabs=null; S.activeSaleIdx=0; S.saleCustId=null; S._crateReturn=null; S._openingBlindDone=false;
   $('#rolePill').textContent=roleLabel(S.role); $('#rolePill').className='rolepill'+(S.role==='receptionist'||S.role==='exit_checker'?' recept':S.role==='manager'?' mgr':'');
   S.tab = (S.role==='admin'||S.role==='manager')?'dashboard':S.role==='exit_checker'?'exitcheck':'sell';
   buildNav(); await loadData();
@@ -1357,6 +1357,7 @@ async function flushOfflineQueue(){
     const items=await idbQueueAll();
     items.sort((a,b)=>new Date(a.occurredAt)-new Date(b.occurredAt)); // real event order, not queue/sync order
     for(const entry of items){
+      if(entry.ctx?.bizId && entry.ctx.bizId !== S.biz.id) continue; // belongs to another branch — wait until that branch is active
       try{
         const opts={isOfflineReplay:true,occurredAt:entry.occurredAt,deviceId:entry.deviceId};
         if(entry.kind==='pos_transaction'){
@@ -3396,7 +3397,7 @@ function vRestock(v){
       </div>
 
       <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">
-        <button class="btn primary" onclick="addPurchase()" ${S.items.length?'':'disabled'}>${icon('box')} Add to Stock →</button>
+        <button class="btn primary" id="addPurchaseBtn" onclick="addPurchase()" ${S.items.length?'':'disabled'}>${icon('box')} Add to Stock →</button>
       </div>
       ${S.items.length?'':'<p class="hint" style="margin-top:10px">No products available. Add items first under the Items tab.</p>'}
     </div>
@@ -3530,6 +3531,7 @@ async function applyRestock(item_id,qty,base,unit_cost,entry_date,actorId,newCos
   return {error:null,auditErr,addedLabel:breakdownQty(it,base),detail};
 }
 async function addPurchase(){
+  const btn=$('#addPurchaseBtn'); if(btn?.disabled) return;
   const item_id=$('#rItem').value, qty=+$('#rQty').value;
   if(!item_id||!qty||qty<=0) return toast('Enter a valid quantity',true);
   if(S._isSandbox){
@@ -3547,9 +3549,6 @@ async function addPurchase(){
   const base = mode ? qty/mode.per_pack : qty;
   const newCostInput=$('#rNewCost').value;
   const newCost = newCostInput!==''&&newCostInput!=null ? +newCostInput : null;
-  // this batch's actual per-unit cost, scaled the same way normal restock
-  // cost is (per mode ratio) — uses the new pack cost if entered, else the
-  // item's current cost, unchanged
   const effectivePackCost = newCost!=null ? newCost : fullPackCost(it);
   const unit_cost = mode ? effectivePackCost/mode.per_pack : effectivePackCost;
   const entry_date=$('#rDate').value||today();
@@ -3560,22 +3559,27 @@ async function addPurchase(){
   }
   const expiryDate=$('#rExpiry')?.value||null;
   const swapCrates=!!(it?.crate_type_id && $('#rCrateSwap')?.checked);
-  if(needsApproval('restock')){
-    const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
-      action_type:'restock',item_id,payload:{item_id,qty,base,unit_cost,entry_date,newCost,newPackPrice,newModePrices,expiryDate,swapCrates}});
+  if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
+  try{
+    if(needsApproval('restock')){
+      const {error}=await sb.from('pending_changes').insert({business_id:S.biz.id,requested_by:S.user.id,
+        action_type:'restock',item_id,payload:{item_id,qty,base,unit_cost,entry_date,newCost,newPackPrice,newModePrices,expiryDate,swapCrates}});
+      if(error) return err(error);
+      toast('Sent for approval'); render();
+      return;
+    }
+    const {error,auditErr,addedLabel}=await applyRestock(item_id,qty,base,unit_cost,entry_date,S.user.id,newCost,newPackPrice,newModePrices,swapCrates);
     if(error) return err(error);
-    toast('Sent for approval'); render();
-    return;
+    if(expiryDate){
+      const {error:expErr}=await sb.rpc('add_expiry_batch',{p_item_id:item_id,p_expiry_date:expiryDate});
+      if(expErr) alert('Restocked, but saving the expiry date failed:\n'+expErr.message);
+    }
+    if(auditErr) toast('Restocked, but audit log entry failed: '+auditErr.message,true);
+    else toast(`Added ${addedLabel} to stock`);
+    await loadData(); render();
+  }finally{
+    if(btn && document.body.contains(btn)){ btn.disabled=false; btn.innerHTML=`${icon('box')} Add to Stock →`; }
   }
-  const {error,auditErr,addedLabel}=await applyRestock(item_id,qty,base,unit_cost,entry_date,S.user.id,newCost,newPackPrice,newModePrices,swapCrates);
-  if(error) return err(error);
-  if(expiryDate){
-    const {error:expErr}=await sb.rpc('add_expiry_batch',{p_item_id:item_id,p_expiry_date:expiryDate});
-    if(expErr) alert('Restocked, but saving the expiry date failed:\n'+expErr.message);
-  }
-  if(auditErr) toast('Restocked, but audit log entry failed: '+auditErr.message,true);
-  else toast(`Added ${addedLabel} to stock`);
-  await loadData(); render();
 }
 
 /* ============================================================
@@ -6384,9 +6388,15 @@ function removeApprovalCard(id){
   if(list && !list.querySelector('[id^="pc-"]')) vApprovals(list);
 }
 async function approveChange(id,silent){
-  const {data:c,error:e0}=await sb.from('pending_changes').select('*').eq('id',id).single();
-  if(e0){ if(silent) throw e0; return err(e0); }
+  S._approvingIds = S._approvingIds || new Set();
+  if(S._approvingIds.has(id)) return;
+  S._approvingIds.add(id);
+  const cardBtns=[...document.querySelectorAll(`#pc-${id} button`)];
+  cardBtns.forEach(b=>b.disabled=true);
   try{
+    const {data:c,error:e0}=await sb.from('pending_changes').select('*').eq('id',id).single();
+    if(e0){ if(silent) throw e0; return err(e0); }
+    if(c.status!=='pending'){ if(silent) return; toast('Already '+c.status); removeApprovalCard(id); return; }
     // for restock/reconcile/till_clear, applyDetail carries the exact same
     // before→after stock/store-value/price narrative the direct-action
     // path already logs — reused here so "change approved" is never a
@@ -6448,6 +6458,10 @@ async function approveChange(id,silent){
     if(silent) return;
     toast('Approved'); removeApprovalCard(id); loadData();
   }catch(e){ if(silent) throw e; err(e); }
+  finally{
+    S._approvingIds.delete(id);
+    cardBtns.forEach(b=>{ if(document.body.contains(b)) b.disabled=false; });
+  }
 }
 // approves each pending card one at a time (silent:true skips the per-item
 // toast/reload approveChange normally does), so a big batch doesn't toast
@@ -7471,6 +7485,9 @@ async function performSale(ctx, opts){
     entry_date:entryDate,occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged}));
   const {error}=await sb.from('sales').insert(rows);
   if(error) throw error;
+  // sales rows are now committed on the server — never allow a post-commit
+  // network error on till_summary/audit_log to trigger offline re-queueing,
+  // which would replay and double-deduct stock on reconnect.
   const crateEntries=ctx.crateEntries||[];
   if(crateEntries.length){
     const crateRows=crateEntries.filter(e=>e.retShells>0||e.retBottles>0||e.lentShells>0||e.lentBottles>0).map(e=>({
@@ -7488,49 +7505,46 @@ async function performSale(ctx, opts){
     const lentEntries=crateEntries.filter(e=>e.lentShells>0||e.lentBottles>0);
     if(lentEntries.length){
       const lentSummary=lentEntries.map(e=>`${e.name}: ${fmtCrateCount(e.lentShells,e.lentBottles)}`).join('; ');
-      await sb.from('audit_log').insert({business_id:bizId,user_id:staffId,action:'crate_lent',
-        detail:`${shownName} borrowed ${lentSummary} (sale by ${staffName})${isOfflineReplay?' (synced from offline queue)':''}`,
-        occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged});
+      try{
+        await sb.from('audit_log').insert({business_id:bizId,user_id:staffId,action:'crate_lent',
+          detail:`${shownName} borrowed ${lentSummary} (sale by ${staffName})${isOfflineReplay?' (synced from offline queue)':''}`,
+          occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged});
+      }catch(ae){ console.error('crate_lent audit failed:',ae); }
     }
   }
-  // stock moves are computed from local state before loadData() refreshes it, and
-  // spelled out via breakdownQty() (e.g. "3 Bags + 1 Mudu") rather than a bare
-  // decimal, both for how much moved and what's left, in the item's own unit word.
-  // For an offline replay this reads CURRENT stock, not stock as of occurredAt —
-  // the narrative "now X remaining" text is approximate when sync was delayed;
-  // the actual ledger (item_stock, till_summary) is still exactly correct either
-  // way since those are computed from row sums, not from this text.
   const deductByItem={}; cart.forEach(l=>{deductByItem[l.itemId]=(deductByItem[l.itemId]||0)+l.baseUnits*l.qty;});
   const stockMoves=Object.keys(deductByItem).map(id=>{
     const item=S.items.find(i=>i.id===id); if(!item) return 'item sold';
     const after=onHand(id)-deductByItem[id];
     return `${item.name}: ${breakdownQty(item,deductByItem[id])} sold, ${breakdownQty(item,after)} remaining`;
   }).join('; ');
-  const {data:tsData,error:tsErr}=await sb.rpc('till_summary',{b:bizId});
-  if(tsErr) console.error('till_summary rpc failed (run migration-till.sql?):',tsErr);
-  const ts=(tsData&&tsData[0])||{total_sold:0,cash_balance:0,transfer_balance:0};
-  // till_summary is queried after the sales insert above, so its numbers already
-  // reflect this sale — they're the "after" state, not "before"; subtract this
-  // sale's own amount to get "before" instead of double-adding it
+  let ts={total_sold:0,cash_balance:0,transfer_balance:0};
+  try{
+    const {data:tsData,error:tsErr}=await sb.rpc('till_summary',{b:bizId});
+    if(tsErr) console.error('till_summary rpc failed (run migration-till.sql?):',tsErr);
+    else if(tsData&&tsData[0]) ts=tsData[0];
+  }catch(te){ console.error('till_summary error:',te); }
   const soldLine=`total sold ${money(Number(ts.total_sold)-total)}→${money(ts.total_sold)}`;
   const offlineNote=isOfflineReplay?' (synced from offline queue)':'';
   let auditErr;
-  if(onCredit){
-    const r=await sb.from('customer_transactions').insert({business_id:bizId,customer_id:custId,type:'credit',amount:total,note:`${cnt} item(s) on credit`,created_by:staffId,
-      occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged});
-    if(r.error) throw r.error;
-    const creditBefore=totalOwed();
-    ({error:auditErr}=await sb.from('audit_log').insert({business_id:bizId,user_id:staffId,action:'credit_added',
-      detail:`${money(total)} added to ${shownName}'s credit balance by ${staffName}, not yet received. ${stockMoves}. ${soldLine}. Total credit ${money(creditBefore)}→${money(creditBefore+total)}${offlineNote}`,
-      occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged}));
-  }else{
-    const methodLabel={cash:'Cash',transfer:'Transfer'}[payMode]||payMode;
-    const balAfter=payMode==='cash'?Number(ts.cash_balance):Number(ts.transfer_balance);
-    const tillLine=`${methodLabel} in till ${money(balAfter-total)}→${money(balAfter)}`;
-    ({error:auditErr}=await sb.from('audit_log').insert({business_id:bizId,user_id:staffId,action:'sale_completed',
-      detail:`${money(total)} received (${methodLabel}) from ${shownName} by ${staffName}. ${stockMoves}. ${soldLine}. ${tillLine}${offlineNote}`,
-      occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged}));
-  }
+  try{
+    if(onCredit){
+      const r=await sb.from('customer_transactions').insert({business_id:bizId,customer_id:custId,type:'credit',amount:total,note:`${cnt} item(s) on credit`,created_by:staffId,
+        occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged});
+      if(r.error) console.error('customer_transactions insert failed:',r.error);
+      const creditBefore=totalOwed();
+      ({error:auditErr}=await sb.from('audit_log').insert({business_id:bizId,user_id:staffId,action:'credit_added',
+        detail:`${money(total)} added to ${shownName}'s credit balance by ${staffName}, not yet received. ${stockMoves}. ${soldLine}. Total credit ${money(creditBefore)}→${money(creditBefore+total)}${offlineNote}`,
+        occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged}));
+    }else{
+      const methodLabel={cash:'Cash',transfer:'Transfer'}[payMode]||payMode;
+      const balAfter=payMode==='cash'?Number(ts.cash_balance):Number(ts.transfer_balance);
+      const tillLine=`${methodLabel} in till ${money(balAfter-total)}→${money(balAfter)}`;
+      ({error:auditErr}=await sb.from('audit_log').insert({business_id:bizId,user_id:staffId,action:'sale_completed',
+        detail:`${money(total)} received (${methodLabel}) from ${shownName} by ${staffName}. ${stockMoves}. ${soldLine}. ${tillLine}${offlineNote}`,
+        occurred_at:occurredAt,device_id:deviceId,is_offline_sync:isOfflineReplay,timing_flagged:timingFlagged}));
+    }
+  }catch(ae){ auditErr=ae; }
   if(auditErr){ console.error('audit_log insert failed:',auditErr); toast('Sale saved, but audit log entry failed: '+auditErr.message,true); }
 }
 let lastReceipt=null;

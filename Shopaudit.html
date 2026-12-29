@@ -749,6 +749,7 @@ tbody tr { transition: background-color 0.12s var(--ease); }
    ============================================================ */
 .mobileTabBar{display:none}
 @media(max-width:860px){
+  #navToggleBtn{display:none!important}
   #app .topbar{position:sticky;top:0;z-index:50;background:rgba(251,248,241,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
   #app>.wrap{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
   .mobileTabBar{
@@ -973,24 +974,69 @@ function icon(name,cls){ return `<svg class="ic${cls?' '+cls:''}" viewBox="0 0 2
 // native <title> tooltip per point (hover on desktop; just not interactive
 // on mobile, which is an acceptable gap for a glance-at trend line).
 function svgTrendChart(points,opts={}){
-  const w=opts.width||680, h=opts.height||140, pad=16;
   if(!points.length) return '<div class="hint" style="padding:20px 0;text-align:center">Not enough data yet for a trend line.</div>';
-  const vals=points.map(p=>p.v);
-  const max=Math.max(...vals,1), min=Math.min(...vals,0);
-  const range=(max-min)||1;
-  const n=points.length;
-  const stepX=n>1?(w-pad*2)/(n-1):0;
-  const xAt=i=>n>1?pad+i*stepX:w/2;
-  const yAt=v=>h-pad-((v-min)/range)*(h-pad*2);
-  const coords=points.map((p,i)=>[xAt(i),yAt(p.v)]);
-  const linePts=coords.map(c=>c.join(',')).join(' ');
-  const areaPts=`${pad},${h-pad} ${linePts} ${coords[coords.length-1][0]},${h-pad}`;
-  const dots=points.map((p,i)=>`<circle cx="${coords[i][0]}" cy="${coords[i][1]}" r="3" fill="var(--green)" stroke="#fff" stroke-width="1.5"><title>${esc(p.label)}: ${esc(p.valueLabel??p.v)}</title></circle>`).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:${h}px;display:block">
-    <polyline points="${areaPts}" fill="rgba(31,90,65,.08)" stroke="none"/>
-    <polyline points="${linePts}" fill="none" stroke="var(--green)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-    ${dots}
-  </svg>`;
+  const pts=points.length>14?points.slice(-14):points;
+  const w=opts.width||560, h=opts.height||165, padX=18, padTop=18, padBot=24;
+  const vals=pts.map(p=>Number(p.v||0));
+  const max=Math.max(...vals,1);
+  let peakIdx=0; vals.forEach((v,idx)=>{ if(v>=vals[peakIdx]) peakIdx=idx; });
+  const total=vals.reduce((a,b)=>a+b,0);
+  const n=pts.length;
+  const plotW=w-padX*2, plotH=h-padTop-padBot;
+  const slot=plotW/n;
+  const barW=Math.min(28, Math.max(10, slot*0.56));
+  const cx=i=>padX+slot*i+slot/2;
+  const barTop=v=>padTop+plotH-(v/max)*plotH;
+  const baseLine=padTop+plotH;
+
+  // Smooth cubic bezier path across bar tops
+  const coords=vals.map((v,i)=>[cx(i), Math.max(padTop+4, barTop(v)-4)]);
+  let pathD=`M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+  for(let i=0;i<coords.length-1;i++){
+    const [x0,y0]=coords[i], [x1,y1]=coords[i+1];
+    const mx=((x0+x1)/2).toFixed(1);
+    pathD+=` C ${mx} ${y0.toFixed(1)}, ${mx} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+  }
+
+  const uid='tc'+Math.random().toString(36).slice(2,7);
+  const bars=pts.map((p,i)=>{
+    const x=(cx(i)-barW/2).toFixed(1);
+    const top=barTop(vals[i]);
+    const bh=Math.max(4, baseLine-top);
+    const isPeak=i===peakIdx;
+    return `<rect x="${x}" y="${(baseLine-bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="${Math.min(7,barW/2).toFixed(1)}" fill="url(#${uid}${isPeak?'Peak':'Bar'})"><title>${esc(p.label)}: ${esc(p.valueLabel??p.v)}</title></rect>`;
+  }).join('');
+
+  const labels=pts.map((p,i)=>{
+    const show=(n<=7)||(i===0)||(i===n-1)||(i===peakIdx);
+    if(!show) return '';
+    const lbl=String(p.label||'').slice(5)||String(p.label||'');
+    return `<text x="${cx(i).toFixed(1)}" y="${h-6}" text-anchor="middle" font-size="10" font-weight="${i===peakIdx?'700':'500'}" fill="${i===peakIdx?'var(--green-d)':'var(--muted)'}">${esc(lbl)}</text>`;
+  }).join('');
+
+  const peakPt=pts[peakIdx];
+  return `<div style="background:#FAF7F0;border:1px solid var(--line);border-radius:14px;padding:12px 14px">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <div><span style="font-size:11.5px;color:var(--muted);font-weight:600">Peak (${esc(peakPt.label)})</span> <b class="num" style="font-size:14px;color:var(--green-d);margin-left:4px">${esc(peakPt.valueLabel??peakPt.v)}</b></div>
+      <div style="font-size:12px;color:var(--muted)">${n}-day total: <b class="num" style="color:var(--ink)">${money(total)}</b></div>
+    </div>
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">
+      <defs>
+        <linearGradient id="${uid}Bar" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#DDD5C3"/>
+          <stop offset="100%" stop-color="#EFE9DA" stop-opacity="0.45"/>
+        </linearGradient>
+        <linearGradient id="${uid}Peak" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#1F5A41"/>
+          <stop offset="100%" stop-color="#16432F" stop-opacity="0.72"/>
+        </linearGradient>
+      </defs>
+      ${bars}
+      <path d="${pathD}" fill="none" stroke="rgba(22,67,47,.42)" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="${coords[peakIdx][0].toFixed(1)}" cy="${coords[peakIdx][1].toFixed(1)}" r="4.5" fill="var(--green)" stroke="#fff" stroke-width="2"/>
+      ${labels}
+    </svg>
+  </div>`;
 }
 // opens the payment page in the device's own browser, never embedded in-app —
 // inside the Capacitor Android wrapper this uses the Browser plugin against

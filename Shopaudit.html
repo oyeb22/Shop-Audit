@@ -670,6 +670,123 @@ input:focus,select:focus{outline:none;border-color:var(--green);box-shadow:0 0 0
   .cfoot{padding:12px 10px}
 }
 
+/* ============================================================
+   PASS 1 & PASS 3 — GLOBAL DESIGN SYSTEM POLISH (THEMONISHOP)
+   ============================================================ */
+:root {
+  --surface-subtle: #F6F2E8;
+  --line-strong: #D9D0BE;
+  --shadow-sm: 0 1px 2px rgba(23, 21, 15, 0.04);
+  --shadow: 0 1px 2px rgba(23, 21, 15, 0.05), 0 4px 16px -6px rgba(23, 21, 15, 0.09);
+  --shadow-lg: 0 12px 32px -8px rgba(23, 21, 15, 0.16), 0 2px 6px rgba(23, 21, 15, 0.05);
+  --ring: 0 0 0 3px rgba(31, 90, 65, 0.16);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+.spinner {
+  width: 24px; height: 24px; margin: 0 auto 10px;
+  border: 2.5px solid var(--line); border-top-color: var(--green);
+  border-radius: 50%; animation: tmSpin 0.7s linear infinite;
+}
+@keyframes tmSpin { to { transform: rotate(360deg); } }
+@keyframes tmFadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+.view > * { animation: tmFadeUp 0.22s var(--ease) both; }
+::selection { background: rgba(31, 90, 65, 0.16); color: var(--ink); }
+.card {
+  border: 1px solid var(--line); box-shadow: var(--shadow);
+  transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+.card .hd { background: linear-gradient(180deg, #FFFFFF 0%, #FDFBF7 100%); padding: 16px 20px; }
+.formSection {
+  background: var(--surface-subtle); border: 1px solid var(--line);
+  border-radius: 14px; padding: 18px 20px; margin-bottom: 16px; box-shadow: none;
+}
+.formSectionHead { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 14px; }
+.btn, .dashActionBtn, .presetBtn, .chip, .navItemBtn, .prod {
+  transition: transform 0.12s var(--ease), background-color 0.15s var(--ease),
+              border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), color 0.15s var(--ease);
+}
+.btn:active:not(:disabled), .dashActionBtn:active, .presetBtn:active, .prod:active:not(.disabled) { transform: scale(0.98); }
+.btn.primary, .dashActionBtn.primary {
+  box-shadow: 0 1px 2px rgba(22, 67, 47, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.btn.primary:hover:not(:disabled), .dashActionBtn.primary:hover {
+  box-shadow: 0 4px 12px -2px rgba(22, 67, 47, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.btn:focus-visible, input:focus-visible, select:focus-visible { outline: none; box-shadow: var(--ring); border-color: var(--green); }
+.field input, .field select, .custInput, .posSearch {
+  background: var(--card); border: 1px solid var(--line-strong); box-shadow: var(--shadow-sm);
+}
+.field input:hover, .field select:hover, .custInput:hover, .posSearch:hover { border-color: #BFB49E; }
+.field label { font-size: 12px; letter-spacing: 0.01em; color: #575247; }
+thead th {
+  background: var(--surface-subtle); border-bottom: 1px solid var(--line-strong);
+  padding: 10px 18px; font-size: 11px; letter-spacing: 0.06em;
+}
+tbody tr { transition: background-color 0.12s var(--ease); }
+@media (hover: hover) { tbody tr:hover td { background: #FAF7F0; } }
+.badge { border: 1px solid transparent; letter-spacing: 0.01em; }
+.badge.ok, .badge.pos   { background: #E7F3EC; color: #145338; border-color: #C7E3D2; }
+.badge.low, .badge.gold { background: #FEF4DF; color: #8A5A12; border-color: #F2D8A7; }
+.badge.out, .badge.neg  { background: #FCEAE8; color: #9E2B25; border-color: #F2C6C2; }
+.badge.blue             { background: #EAF0FA; color: #244270; border-color: #C9D8F0; }
+.badge.zero             { background: #F1ECE0; color: #5C574B; border-color: #E2DAC8; }
+.dashStatCard:hover, .stat:hover { border-color: var(--line-strong); }
+.prod { box-shadow: var(--shadow-sm); }
+@media (hover: hover) { .prod:hover:not(.disabled) { transform: translateY(-1px); box-shadow: var(--shadow); } }
+.taskModalBox, .certModalBox { animation: tmFadeUp 0.2s var(--ease) both; box-shadow: var(--shadow-lg); }
+@media (max-width: 640px) {
+  .rtable:not(.itemsRtable) tr:not(.catHeadRow) {
+    margin: 8px 10px; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-sm);
+  }
+  .rtable:not(.itemsRtable) tr:not(.catHeadRow):last-child { border-bottom: 1px solid var(--line); }
+  .rtable:not(.itemsRtable) td { padding: 5px 12px; }
+  .rtable:not(.itemsRtable) td.itemname { padding: 8px 12px; }
+}
+
+/* ============================================================
+   MOBILE APP SHELL (<= 860px) — distinct from Desktop
+   ============================================================ */
+.mobileTabBar{display:none}
+@media(max-width:860px){
+  #app .topbar{position:sticky;top:0;z-index:50;background:rgba(251,248,241,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+  #app>.wrap{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+  .mobileTabBar{
+    display:flex;align-items:stretch;justify-content:space-around;
+    position:fixed;left:0;right:0;bottom:0;z-index:55;
+    background:rgba(255,255,255,.95);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    border-top:1px solid var(--line);
+    padding:6px 6px calc(6px + env(safe-area-inset-bottom));
+    box-shadow:0 -4px 20px rgba(23,21,15,.06);
+  }
+  .mTabBtn{
+    flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+    padding:5px 4px;border-radius:10px;color:var(--muted);font-size:10.5px;font-weight:600;
+    background:transparent;border:none;cursor:pointer;position:relative;transition:color .15s,background .15s;
+  }
+  .mTabBtn .ic{width:20px;height:20px;stroke-width:1.9}
+  .mTabBtn.active{color:var(--green-d);font-weight:700}
+  .mTabBtn.active::before{
+    content:"";position:absolute;top:-6px;width:24px;height:3px;border-radius:0 0 4px 4px;background:var(--green);
+  }
+  .mTabBtn:active{transform:scale(.94)}
+  .fab{bottom:calc(74px + env(safe-area-inset-bottom))}
+  .navMenu{align-items:flex-end;padding:0}
+  .navMenu .panel{width:100%;max-width:100%;border-radius:20px 20px 0 0;max-height:82vh;padding:16px 16px calc(20px + env(safe-area-inset-bottom));animation:tmFadeUp .2s var(--ease) both}
+}
+@media(max-width:640px){
+  .pageHero{padding:14px 16px;border-radius:16px;margin-bottom:14px}
+  .phTitle{font-size:19px}
+  .phSubtitle{font-size:12.5px}
+  .dashStatsGrid{grid-template-columns:1fr 1fr!important;gap:10px!important}
+  .dashStatCard{padding:12px 13px;border-radius:14px}
+  .dashStatVal{font-size:18px!important}
+  .chipRow,.presetRow,.dashNavTabs{flex-wrap:nowrap!important;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:4px}
+  .chipRow::-webkit-scrollbar,.presetRow::-webkit-scrollbar,.dashNavTabs::-webkit-scrollbar{display:none}
+  .chip,.presetBtn,.dashNavBtn{flex:0 0 auto;white-space:nowrap}
+  .card{border-radius:16px}
+  .btn.primary{border-radius:12px}
+}
 </style>
 </head>
 <body>
@@ -764,6 +881,7 @@ input:focus,select:focus{outline:none;border-color:var(--green);box-shadow:0 0 0
     </div>
   </div>
   <div class="wrap"><div id="view" class="view"></div></div>
+  <nav class="mobileTabBar" id="mobileTabBar" aria-label="Mobile navigation"></nav>
 </div>
 
 <div id="toast" class="toast"></div>
@@ -1808,6 +1926,36 @@ function buildNav(){
 
   $('#navCurrent').textContent = currentLabel;
   $('#navGrid').innerHTML = html;
+  buildMobileTabBar();
+}
+function buildMobileTabBar(){
+  const bar=$('#mobileTabBar'); if(!bar) return;
+  if(!planActive()){ bar.innerHTML=''; return; }
+  let tabs=[];
+  if(S.role==='admin'||S.role==='manager'){
+    tabs=[
+      ['dashboard','Home','sparkle'],
+      ['sell','Sell','cart'],
+      ['items','Items','box'],
+      ['customers','Customers','user']
+    ];
+  }else if(S.role==='exit_checker'){
+    tabs=[
+      ['exitcheck','Exit','shield'],
+      ['profile','Profile','user'],
+      ['support','Help','chat']
+    ];
+  }else{
+    tabs=[
+      ['sell','Sell','cart'],
+      ['mysales','Sales','receipt'],
+      ['customers','Customers','user'],
+      ['remittance','Remit','wallet']
+    ];
+  }
+  const inPrimary=tabs.some(([k])=>k===S.tab);
+  bar.innerHTML=tabs.map(([k,lbl,ic])=>`<button type="button" class="mTabBtn ${S.tab===k?'active':''}" onclick="go('${k}')">${icon(ic)}<span>${lbl}</span></button>`).join('')
+    +(S.role!=='exit_checker'?`<button type="button" class="mTabBtn ${!inPrimary?'active':''}" onclick="toggleNavMenu()">${icon('menu')}<span>More</span></button>`:'');
 }
 function go(t){ S.tab=t; buildNav(); closeNavMenu(); render(); }
 function toggleNavMenu(){ $('#navMenu').classList.toggle('show'); }
